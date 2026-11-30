@@ -195,3 +195,32 @@ python tools\sdm2_parse.py selftest
 ```powershell
 python tools\sdm2_parse.py compare <partinf.conf> --log out\parts.txt
 ```
+
+## 5. 图形工具 `fastboot_gui.py`
+
+`a7c_fb.py` / `a3push.py` 的通用图形前端，不针对某个分区或某次故障。
+
+```powershell
+python tools\fastboot_gui.py            # 打开 GUI
+python tools\fastboot_gui.py --selftest # 只做离线自检，不碰相机
+```
+
+| 标签页 | 覆盖的命令 |
+|---|---|
+| 简单使用 | 分三步：1 检测/编译/推送 RP2040 固件；2 注入载荷并把相机 USB 改为直连，自动等待 `18d1:4ee0`；3 自动 `darwin` + 读分区表，然后备份 / 恢复 |
+| 串口注入 | 串口下拉（默认自动检测，可刷新）、`payload\build.ps1` 构建载荷、`a3push`：默认 / `--cold` / `--stream`，支持只看计划、`--probe`、`--entry-test` |
+| 设备 | `devices`、`info`、`getvar`、`storage`、`partition`（可另存 `parts.txt`） |
+| 读取 | `dump`（偏移/长度/切片/重试/续传/`--single`）、`upload`、`armed` |
+| 写入 | `flash`、`flash-part`；必须勾选确认，再在弹窗中二次确认 |
+| 诊断 | `darwin`、`peek`、`reboot`、`selftest` |
+| 说明 | 命令语义、路径限制、写入闸门与救砖示例 |
+
+- 简单使用页是给一次完整流程用的向导：1 连接 RP2040（串口/PID 检测 + `host_control.py ping`，以及 `arduino-cli` 编译/推送固件）；2 选载荷、串口与注入方式（默认冷启动），发送后提示把相机 USB 线改为直连电脑，轮询等待 `18d1:4ee0`；3 枚举到后自动执行一次 `darwin` 并读取分区表，备份用 `dump`（输出路径可选），恢复用 `flash-part`（分区限定白名单、文件从 `out\` 选择，写入前二次确认）。
+- 串口注入页保留全部手动选项：串口默认「自动检测」（`list_ports.comports()`），手动选择后以 `-p <COMx>` 传给 `a3push.py`；插好桥接板后可点「刷新」。
+- 构建区域直接执行 `payload\build.ps1`，模式与 `build.ps1` 的开关一一对应（`-Write` → `out\payload_w.a3`）；构建成功后自动填入镜像栏。勾选「先清理 -Clean」会删除整个 `out\`（含备份），执行前有二次确认。
+
+- 所有子进程在仓库根执行；`-o` / `-f` / `upload` 路径限制在仓库内。
+- 进度条解析 `dump` / `flash-part` 的 `piece i/N` 和 `a3push` 的 `[a3] i/N`。
+- 依赖：`pyserial`（注入）、`pyusb`（fastboot），与 §3/§4 相同。
+- 救砖示例：注入 `out\payload_w.a3` → `info` → `dump nflasha10` 备份 →
+  `flash-part nflasha10 -f out\nflasha10.bin` → 再 `dump` 比对 SHA-256。
