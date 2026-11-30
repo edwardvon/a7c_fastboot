@@ -1,2 +1,7 @@
 __pycache__/
 *.pyc
+
+# 相机分区备份（本地设备数据/固件），禁止入库
+out/nflasha*.bin
+out/*_before.bin
+out/*_after.bin

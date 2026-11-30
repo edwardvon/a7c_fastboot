@@ -13,6 +13,7 @@
 
 产物都在仓库根的 `out\` 下：`<name>.a3`（可分发镜像）、`<name>.bin`（flat 镜像）、`<name>.elf` / `.map` / `.dis`（调试用）。
 
+- 仓库里已带编好的 `out\payload_w.a3`（`-Write` 构建，19644 B），可直接注入，不装工具链也能用；重新构建会覆盖同名文件，请自行留档。
 - flat 镜像上限 64 KiB，超出会直接构建失败。
 - `-Write` 不是默认构建，产物名固定为 `payload_w.a3`，永远不会覆盖 `payload.a3`。
 - 另有若干诊断用构建开关，见 `build.ps1` 头部注释。
@@ -20,7 +21,7 @@
 ## 2.2 产物格式与约束
 
 - `.bin` 是裸 flat 镜像；`.a3` 在开头加 32 字节头（magic、入口偏移、镜像大小、payload CRC、头 CRC），紧跟 32 字节清零 guard，之后才是 payload。BootROM 的串行启动只认这种格式。
-- guard 不是填充：BootROM 交接时仍用自己的 SP，入口前的 `push` 会覆盖 `+0x1C` 处的头 CRC，这段清零区就是给它的缓冲。
+- guard 不是填充：它是给 BootROM 交接阶段的栈写入预留的缓冲，删掉或改成非零数据会导致镜像被拒绝。
 - [a3image.py](../tools/a3image.py) 可单独做包装与校验：
 
   ```powershell

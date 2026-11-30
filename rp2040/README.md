@@ -20,15 +20,18 @@
 | 文件                                       | 作用                                                                   |
 | ---------------------------------------- | -------------------------------------------------------------------- |
 | `firmware/a7c_uart_boot.ino`             | Arduino 固件：3 字节命令帧、carrier 波形、BLOB 发送、`CMD_TIMING` 运行时调波形            |
+| `firmware/a7c_uart_boot.ino.uf2`         | **预编译定版固件**（开漏 `-DOPEN_DRAIN`）：可直接拖进 `RPI-RP2` 烧写，不必装工具链       |
 | `firmware/a7c_serialboot.pio` / `.pio.h` | PIO 程序与生成的 C 头文件（拼帧时序）                                               |
 | `firmware/Makefile`                      | 用 `arduino-cli` 构建/烧写（默认 FQBN `rp2040:rp2040:waveshare_rp2040_zero`） |
 
 ## 1.3 构建与烧录
 
+目录里已带编好的 `a7c_uart_boot.ino.uf2`（开漏定版，158208 B，SHA256 `9c53e736bae6f48db0ee6d48f8731f509f10cc9ad5812d67a5cc11d873be863e`）。只用现成固件时，按住 BOOTSEL 上电、把 uf2 拖进 `RPI-RP2` 盘即可，下面的构建步骤可以跳过。
+
 ```powershell
 cd rp2040\firmware
 make setup                 # 安装 arduino-cli 的 rp2040 核心（仅首次）
-make build
+make build DEFINES=-DOPEN_DRAIN   # 与预编译定版一致；不带 DEFINES 编出的是推挽波形
 make flash PORT=COM4       # 烧写到桥接板
 ```
 
@@ -53,5 +56,5 @@ python tools\host_control.py [-p COM4] <命令>
 | `uart <hex\|@file>`            | 透传数据（需 `UART_TX` 固件构建）                      |
 | `monitor [--duration]`         | 录制相机侧 UART 输出                               |
 
-> `host_control.py push --cold` 是旧版盲发流程，在 A7C 上相邻 `MEM_WRITE` 会让 ROM 返回 `0x2004`。注入请统一用 `a3push.py --cold`，见 [3. 载荷注入](../tools/README.md#3-载荷注入)。
+> `host_control.py push --cold` 是旧版盲发流程，在 A7C 上不可靠（表现为失败灯码）。注入请统一用 `a3push.py --cold`，见 [3. 载荷注入](../tools/README.md#3-载荷注入)。
 

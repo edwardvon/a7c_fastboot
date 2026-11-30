@@ -1232,9 +1232,11 @@ class FastbootGUI:
         else:
             self._log('未找到 pioasm，跳过 PIO 头生成（沿用已有 .pio.h）。\n',
                       'warn')
+        # 定版固件是开漏波形（OPEN_DRAIN），与本目录预置的 .uf2 一致
         steps.append([cli, 'compile', '--fqbn', FQBN,
                       '--build-path', 'build',
-                      '--build-property', 'compiler.cpp.extra_flags=', '.'])
+                      '--build-property',
+                      'compiler.cpp.extra_flags=-DOPEN_DRAIN', '.'])
         self.simple_fw_state.set('编译中…')
         self._run_steps(steps, FW_DIR, done=self._after_build_fw)
 
