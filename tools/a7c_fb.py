@@ -670,6 +670,7 @@ def flash_zone(dev, zone, path, timeout=30000):
 ZONE_BYTES = {
     'nflasha16_s0': SECTOR,     # M-7: one sector at LBA 2105344
     'nflasha23': 2 << 20,       # M-8: 4096 sectors at LBA 2637824
+    'nflasha10': 12 << 20,      # M-9: 0x6000 sectors at LBA 0x56000
 }
 
 

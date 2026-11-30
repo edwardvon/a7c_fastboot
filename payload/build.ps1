@@ -14,7 +14,8 @@
 #   .\payload\build.ps1 -Write     functional image + CMD24 write path -> out\payload_w.a3
 #
 # -Write is the only build that can program the card, and only the zones named
-# in src\fastboot.c's whitelist (nflasha16_s0 from M-7, nflasha23 from M-8).
+# in src\fastboot.c's whitelist (nflasha16_s0 from M-7, nflasha23 from M-8,
+# nflasha10 from M-9).
 # It is never the default and never payload.a3.
 #
 # Everything is written under out\ at the repository root.

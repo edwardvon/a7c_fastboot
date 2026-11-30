@@ -259,6 +259,12 @@ static const struct fb_write_zone write_zones[] = {
      * (4096 sectors).  The user authorised a whole-partition dump / flash /
      * dump round trip: the host writes back exactly the bytes it dumped. */
     { "nflasha23", 2637824u, 4096u },
+    /* M-9 (2026-11-30): nflasha10, byte 0x0AC00000 = LBA 0x56000, 12 MiB
+     * (0x6000 sectors).  Rescue write authorised for one purpose only: put
+     * back the /tmp (vfat) partition from the 2.02 dump after /tmp/images was
+     * deleted on the camera.  The host writes back exactly the bytes it
+     * dumped; the partition holds no factory identity data. */
+    { "nflasha10", 0x56000u, 0x6000u },
 #endif
     /* no other zone has ever been authorised */
 };

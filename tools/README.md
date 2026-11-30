@@ -171,7 +171,7 @@ python tools\a7c_fb.py flash-part nflasha23 -f out\nflasha23.bin
 python tools\a7c_fb.py darwin
 ```
 
-实现细节、地址来源与全部实测数据见 [oem darwin 实现与效果](file:///e:/coding/sony/oem_darwin_实现与效果_20261027.md)。
+实现细节、地址来源与全部实测数据见 [oem darwin 实现与效果](file:///e:/coding/sony/archive/notes/oem_darwin_实现与效果_20261027.md)。
 
 ### 4.6 分区表对照 `tools/sdm2_parse.py`
 
