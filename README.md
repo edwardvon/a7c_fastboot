@@ -68,9 +68,26 @@ a7c_fastboot/
 - 自己重新编译桥接固件时，必须带开漏宏才与定版一致：`make build DEFINES=-DOPEN_DRAIN`；不带宏编出的是推挽波形。
 - 载荷要重新编译见 [payload §2.1](payload/README.md#21-构建命令与产物)；产物会覆盖 `out\` 下的同名文件，请自行留档。
 
-## 快速开始
+## 简单使用说明（图形界面）
 
-仓库里已带现成产物，三步就能跑通；只有想改固件或载荷时才需要自己编译（见本节末尾）。
+不想记命令就用图形界面，它只是 `a3push.py` / `a7c_fb.py` 的前端，命令语义仍以 [tools/README.md](tools/README.md) 为准。
+
+```powershell
+python tools\fastboot_gui.py        # 需要 pyusb + pyserial
+```
+
+准备工作：相机 USB 用 Zadig 绑定 WinUSB/libusbK；桥接板按 [rp2040 §1.1](rp2040/README.md#11-硬件与接线) 接好并共地；只推送固件时才需要 `arduino-cli`。
+
+1. **连接 RP2040**（「简单使用」页第 1 步）：插上桥接板 → 点「检测」自动找 COM 口并 ping。板子还没烧固件时，依次点「编译固件」「推送固件」（默认开漏构建）；已有 `rp2040\firmware\a7c_uart_boot.ino.uf2` 也可直接拖进 `RPI-RP2` 烧。
+2. **注入**（第 2 步）：镜像选 `out\payload_w.a3`，方式保持冷启动。相机断电、桥接板接好后点发送，按提示在等待窗口内装入电池，成功后相机以 `18d1:4ee0` 枚举。若相机照常开机而没有枚举，说明错过了上电窗口，断电重来即可（不会写入相机）。
+3. **fastboot**（第 3 步）：枚举后自动执行 `darwin` 并读分区表。「读取」页选分区导出备份；「写入」页用 `flash-part` 原样写回；「批量恢复」页可一次选多个 `.bin` 逐一回写。备份/恢复的分区下拉默认是空的，先点「刷新分区表」才有候选。
+4. 写入 `nflasha1`／`nflasha5` 或覆盖分区表区（LBA 0..127）时，界面会弹出风险说明并要求手打分区名确认——这些区域写着 fastboot 自己的定位信息，写坏后可能连恢复工具都用不了。**动手前先完整备份，并留存 SHA-256。**
+
+等价命令与自行编译见下文「命令行流程」，命令细节见 [tools §3–4](tools/README.md)。
+
+## 命令行流程
+
+不用图形界面时按下面三步走，注入与验证的步骤与上一节完全相同。
 
 ```powershell
 # 1. 烧写桥接固件（仅首次）：按住 BOOTSEL 上电，把
@@ -97,23 +114,6 @@ cd rp2040\firmware; make setup; make build DEFINES=-DOPEN_DRAIN; make flash PORT
 .\payload\build.ps1
 .\payload\build.ps1 -Write
 ```
-
-## 简单使用说明（图形界面）
-
-不想记命令就用图形界面，它只是 `a3push.py` / `a7c_fb.py` 的前端，命令语义仍以 [tools/README.md](tools/README.md) 为准。
-
-```powershell
-python tools\fastboot_gui.py        # 需要 pyusb + pyserial
-```
-
-准备工作：相机 USB 用 Zadig 绑定 WinUSB/libusbK；桥接板按 [rp2040 §1.1](rp2040/README.md#11-硬件与接线) 接好并共地；只推送固件时才需要 `arduino-cli`。
-
-1. **连接 RP2040**（「简单使用」页第 1 步）：插上桥接板 → 点「检测」自动找 COM 口并 ping。板子还没烧固件时，依次点「编译固件」「推送固件」（默认开漏构建）；已有 `rp2040\firmware\a7c_uart_boot.ino.uf2` 也可直接拖进 `RPI-RP2` 烧。
-2. **注入**（第 2 步）：镜像选 `out\payload_w.a3`，方式保持冷启动。相机断电、桥接板接好后点发送，按提示在等待窗口内装入电池，成功后相机以 `18d1:4ee0` 枚举。若相机照常开机而没有枚举，说明错过了上电窗口，断电重来即可（不会写入相机）。
-3. **fastboot**（第 3 步）：枚举后自动执行 `darwin` 并读分区表。「读取」页选分区导出备份；「写入」页用 `flash-part` 原样写回；「批量恢复」页可一次选多个 `.bin` 逐一回写。备份/恢复的分区下拉默认是空的，先点「刷新分区表」才有候选。
-4. 写入 `nflasha1`／`nflasha5` 或覆盖分区表区（LBA 0..127）时，界面会弹出风险说明并要求手打分区名确认——这些区域写着 fastboot 自己的定位信息，写坏后可能连恢复工具都用不了。**动手前先完整备份，并留存 SHA-256。**
-
-命令行版本见上文「快速开始」与 [tools §3–4](tools/README.md)。
 
 ## 常见问题
 
