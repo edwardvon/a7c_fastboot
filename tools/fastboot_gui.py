@@ -58,8 +58,7 @@ FASTBOOT_PID = 0x4EE0
 FASTBOOT_WAIT = 180          # 换线后等待 fastboot 枚举的秒数
 # 恢复目标由设备实时分区表解析；nflasha1/5 与分区表区不再硬禁，
 # 但写入前 GUI 会强制风险确认（见 zone_danger / _confirm_danger）
-# 读不到分区表时的初始候选（已知常用分区）
-RESTORE_ZONES = ('nflasha10', 'nflasha23', 'nflasha16')
+# 三个分区下拉默认空，先读分区表（darwin / 刷新分区表）才有候选
 
 # 进度行：flash-part 是 "piece 5/768 ..."，dump 是 "piece +0x... B OK 5/768"
 RE_FLASH = re.compile(r'piece\s+(\d+)/(\d+)')
@@ -99,8 +98,9 @@ tools/README.md 为准。要点：
   检测端口/PID + ping、编译固件、推送固件；2 注入：选载荷与方式（默认
   冷启动），发送后按提示把相机 USB 线改为直连电脑，自动等待 18d1:4ee0；
   3 fastboot：枚举后自动执行一次 darwin 并读取分区表，然后由你控制
-  单个/全部分区备份（dump）与恢复（flash-part）。备份下拉在 darwin 失败
-  时也会尝试读取分区表，另有「刷新分区表」按钮。
+  单个/全部分区备份（dump）与恢复（flash-part）。备份/恢复/批量三个分区
+  下拉默认是空的，读表成功后才有候选；darwin 失败也会继续读表，另有
+  「刷新分区表」按钮。
 · 批量恢复（单独标签页）：扫描目录或多选 .bin，文件名 nflasha10.bin 会
   自动匹配分区，其余手动指定；启动前列出完整计划确认一次，然后按顺序
   逐个 flash-part，任一项失败即停止，其余不动。含 nflasha1/5 时计划里标
@@ -506,10 +506,10 @@ class FastbootGUI:
         r = ttk.Frame(tab)
         r.grid(row=2, column=0, columnspan=4, sticky='w', padx=6, pady=2)
         ttk.Label(r, text='选中行改成').pack(side='left')
-        self.batch_zone = tk.StringVar(value=RESTORE_ZONES[0])
+        self.batch_zone = tk.StringVar()
         self.batch_zone_box = ttk.Combobox(
             r, textvariable=self.batch_zone, state='readonly', width=16,
-            values=RESTORE_ZONES)
+            values=())
         self.batch_zone_box.pack(side='left', padx=6)
         self._btn(r, '应用到选中', self.do_batch_set_zone, 11).pack(
             side='left', padx=3)
@@ -648,15 +648,14 @@ class FastbootGUI:
         r = ttk.Frame(f3)
         r.pack(fill='x', padx=6, pady=3)
         ttk.Label(r, text='备份分区').pack(side='left')
-        self.simple_zone = tk.StringVar(value=RESTORE_ZONES[0])
+        self.simple_zone = tk.StringVar()
         self.simple_zone_box = ttk.Combobox(
-            r, textvariable=self.simple_zone, width=16,
-            values=RESTORE_ZONES)
+            r, textvariable=self.simple_zone, width=16, values=())
         self.simple_zone_box.pack(side='left', padx=6)
         self.simple_zone_box.bind('<<ComboboxSelected>>',
                                   self._on_simple_zone)
         ttk.Label(r, text='输出').pack(side='left')
-        self.simple_backup_out = tk.StringVar(value='out\\backup.bin')
+        self.simple_backup_out = tk.StringVar()
         ttk.Entry(r, textvariable=self.simple_backup_out).pack(
             side='left', fill='x', expand=True, padx=6)
         self._btn(r, '另存…', self._pick_simple_backup, 8).pack(side='left')
@@ -674,10 +673,10 @@ class FastbootGUI:
         r = ttk.Frame(f3)
         r.pack(fill='x', padx=6, pady=3)
         ttk.Label(r, text='恢复分区').pack(side='left')
-        self.simple_restore_zone = tk.StringVar(value=RESTORE_ZONES[0])
+        self.simple_restore_zone = tk.StringVar()
         self.simple_restore_box = ttk.Combobox(
             r, textvariable=self.simple_restore_zone, state='readonly',
-            width=16, values=RESTORE_ZONES)
+            width=16, values=())
         self.simple_restore_box.pack(side='left', padx=6)
         ttk.Label(r, text='文件').pack(side='left')
         self.simple_restore_file = tk.StringVar()
@@ -1425,18 +1424,13 @@ class FastbootGUI:
         self.simple_zone_box['values'] = names
         self.simple_restore_box['values'] = names
         self.batch_zone_box['values'] = names
-        if not self.simple_zone.get().strip() or \
-                self.simple_zone.get() not in names:
-            self.simple_zone.set(names[0])
-            self.simple_backup_out.set('out\\%s.bin' % names[0])
-        preferred = next((z for z in RESTORE_ZONES if z in names), None)
-        if preferred is None:
-            preferred = next((z for z in names if not zone_danger(z)), names[0])
-        if self.simple_restore_zone.get() not in names:
-            self.simple_restore_zone.set(preferred)
-        if self.batch_zone.get() not in names:
-            self.batch_zone.set(preferred)
-        self.simple_fb_state.set('就绪（%d 个分区）' % len(rows))
+        # 不替用户预选：表读完后自己选，避免把"猜的默认值"当成真分区。
+        # 只有之前选过、但新表里已不存在的值才清空。
+        for var in (self.simple_zone, self.simple_restore_zone,
+                    self.batch_zone):
+            if var.get().strip() and var.get() not in names:
+                var.set('')
+        self.simple_fb_state.set('就绪（%d 个分区，请选目标）' % len(rows))
         self._log('分区表：%d 个分区。\n' % len(rows), 'ok')
 
     def _on_simple_zone(self, event=None):
@@ -1478,8 +1472,15 @@ class FastbootGUI:
     def do_simple_backup(self):
         zone = self.simple_zone.get().strip()
         if not zone:
-            messagebox.showerror('备份', '先选择或输入分区名。',
-                                 parent=self.root)
+            messagebox.showwarning(
+                '备份',
+                '还没有分区表。请先点「刷新分区表」（或走一遍 darwin），'
+                '然后在下拉里选分区。', parent=self.root)
+            return
+        if not zone_valid(zone):
+            messagebox.showerror(
+                '备份', '不是合法的分区名：%s（应为 nflasha<N>）' % zone,
+                parent=self.root)
             return
         try:
             out_abs, rel = repo_rel(self.simple_backup_out.get().strip()
@@ -1597,6 +1598,12 @@ class FastbootGUI:
 
     def do_simple_restore(self):
         zone = self.simple_restore_zone.get().strip()
+        if not zone:
+            messagebox.showwarning(
+                '恢复分区',
+                '还没有分区表。请先点「刷新分区表」（或走一遍 darwin），'
+                '然后在「恢复分区」下拉里选目标。', parent=self.root)
+            return
         if not zone_valid(zone):
             messagebox.showerror(
                 '恢复分区', '不是合法的分区名：%s（应为 nflasha<N>）'
@@ -1719,6 +1726,12 @@ class FastbootGUI:
                                    parent=self.root)
             return
         zone = self.batch_zone.get().strip()
+        if not zone:
+            messagebox.showwarning(
+                '批量恢复',
+                '分区下拉是空的。请先点「刷新分区表」，再选择分区。',
+                parent=self.root)
+            return
         for iid in sel:
             it = self._batch_items.get(iid)
             if not it:
@@ -1750,7 +1763,8 @@ class FastbootGUI:
         if missing:
             messagebox.showwarning(
                 '批量恢复',
-                '这些文件还没指定分区，请选中后用下方下拉框「应用到选中」：\n\n'
+                '这些文件还没指定分区。先点「刷新分区表」，选中行后用下方'
+                '下拉框「应用到选中」：\n\n'
                 + '\n'.join(missing[:12])
                 + ('\n…' if len(missing) > 12 else ''), parent=self.root)
             return
