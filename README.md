@@ -70,23 +70,33 @@ a7c_fastboot/
 
 ## 快速开始
 
-四步跑通整条链路（都在仓库根执行），细节见对应文档；第 1、2 步可直接用上面的预编译产物跳过。
+仓库里已带现成产物，三步就能跑通；只有想改固件或载荷时才需要自己编译（见本节末尾）。
 
 ```powershell
-# 1. 烧写桥接固件（仅首次；已有 rp2040\firmware\a7c_uart_boot.ino.uf2 可跳过）
-cd rp2040\firmware; make setup; make flash PORT=COM4; cd ..\..   # rp2040 §1.3
+# 1. 烧写桥接固件（仅首次）：按住 BOOTSEL 上电，把
+#    rp2040\firmware\a7c_uart_boot.ino.uf2 拖进出现的 RPI-RP2 盘
+#    （有 arduino-cli 时也可 make flash PORT=COM4，见 rp2040 §1.3）
 
-# 2. 构建载荷（已有 out\payload_w.a3 可跳过）
-.\payload\build.ps1                               # -> out\payload.a3，payload §2.1
+# 2. 注入预编译载荷：相机断电、桥接板接好后执行，在等待窗口内装入电池
+python tools\a3push.py out\payload_w.a3 --send --cold --expect 18d1:4ee0   # tools §3.3
 
-# 3. 注入：相机断电，执行后给相机上电
-python tools\a3push.py out\payload.a3 --send --cold --expect 18d1:4ee0   # tools §3.3
-
-# 4. 验证载荷是否在跑
+# 3. 验证载荷是否在跑
 python tools\a7c_fb.py info                       # tools §4.2
+python tools\a7c_fb.py partition                  # 读实时分区表
 ```
 
-前提：桥接板已按 [rp2040 §1.1](rp2040/README.md#11-硬件与接线) 接线，相机 USB 已绑定 WinUSB/libusbK（见"环境要求"）。只用预编译载荷时，把第 3 步的镜像换成 `out\payload_w.a3`（写命令只存在于 `-Write` 构建）。
+前提：桥接板已按 [rp2040 §1.1](rp2040/README.md#11-硬件与接线) 接线，相机 USB 已绑定 WinUSB/libusbK（见"环境要求"）。注入后相机若照常开机而没有以 `18d1:4ee0` 枚举，说明错过了上电窗口，断电重试即可。
+
+需要自己编译时：
+
+```powershell
+# 桥接固件：必须带开漏宏，才与仓库里的定版 uf2 一致
+cd rp2040\firmware; make setup; make build DEFINES=-DOPEN_DRAIN; make flash PORT=COM4; cd ..\..
+
+# 载荷：默认出 out\payload.a3；加 -Write 出带写命令的 out\payload_w.a3
+.\payload\build.ps1
+.\payload\build.ps1 -Write
+```
 
 ## 简单使用说明（图形界面）
 
