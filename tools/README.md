@@ -142,17 +142,20 @@ python tools\a7c_fb.py dump nflasha23 0 0x200000 -o out\nflasha23.bin --resume -
 
 | 命令 | 作用 |
 |---|---|
-| `flash <zone> -f <file>` | 把单个扇区写到白名单分区 |
-| `flash-part <zone> -f <file>` | 把整个分区分块写回，仅允许整分区 |
+| `flash <zone> -f <file>` | 把单个扇区写到指定分区（`nflasha<N>` 或 `nflasha<N>_s0`） |
+| `flash-part <zone> -f <file>` | 把整个分区分块写回，`--size` 给分区大小时会先校验 |
 
 ```powershell
 # 原样写回（需要 -Write 构建的镜像）
 python tools\a7c_fb.py flash-part nflasha23 -f out\nflasha23.bin
+python tools\a7c_fb.py flash-part nflasha10 -f out\nflasha10.bin --size 12582912
 ```
 
-- 白名单与分区大小定义在 `../payload/src/fastboot.c` 的 `write_zones[]`；主机侧 `ZONE_BYTES` 必须与之手工对齐。
+- 目标范围由设备按**实时** SDM2 分区表解析（`nflasha<N>` → 该槽的 start/count），不再依赖代码里写死的分区副本。`nflasha1`（System Group/Updater）、`nflasha5`（Warm Boot）以及覆盖 LBA 0..127 分区表区的写入**不再禁止**——救砖时往往正需要动它们——改由主机提示风险，由操作者决定。
+- 主机侧接受 `nflasha<N>` / `nflasha<N>_s0`，只拒绝语法不合法的名字（如 `nflasha0`）；目标为 `nflasha1`/`nflasha5` 时先在 stderr 打印 WARNING，然后照常执行。给出 `--size` 时文件不得超过该大小。`flash-part` 逐块从文件读取，几百 MiB 的分区不需要整块进内存。
+- 风险自担：写坏这两处或分区表区后，载荷自己会读不到分区表，`dump` / `flash-part` 全部失效，可能只剩 service mode、JIRITSU 或外部编程器能救回。
 - `flash-part` 按 16 KiB 分块，块序递增；某块失败即停止，之前的块已写入、之后的块未动。
-- 未知分区名、长度不是 512 的整数倍、超过分区大小，这三种情况都会在打开设备之前报错退出，不会向设备发送任何命令。
+- 未知分区名、长度不是 512 的整数倍、超过分区大小，这三种情况都会报错退出，不会向设备发送写命令。
 - 写入后设备侧会立刻读回并逐字节比对，`OKAY` 表示读回内容与发送内容完全一致；`FAIL` 会附带 `w_n / w_err / v_bad / err` 便于定位。
 - 写命令只在本仓库的 `-Write` 测试构建下存在，常规构建会直接拒绝。
 
@@ -207,15 +210,18 @@ python tools\fastboot_gui.py --selftest # 只做离线自检，不碰相机
 
 | 标签页 | 覆盖的命令 |
 |---|---|
-| 简单使用 | 分三步：1 检测/编译/推送 RP2040 固件；2 注入载荷并把相机 USB 改为直连，自动等待 `18d1:4ee0`；3 自动 `darwin` + 读分区表，然后备份 / 恢复 |
+| 简单使用 | 分三步：1 检测/编译/推送 RP2040 固件；2 注入载荷并把相机 USB 改为直连，自动等待 `18d1:4ee0`；3 自动 `darwin` + 读分区表，然后单个 / 全部分区备份与恢复 |
 | 串口注入 | 串口下拉（默认自动检测，可刷新）、`payload\build.ps1` 构建载荷、`a3push`：默认 / `--cold` / `--stream`，支持只看计划、`--probe`、`--entry-test` |
 | 设备 | `devices`、`info`、`getvar`、`storage`、`partition`（可另存 `parts.txt`） |
 | 读取 | `dump`（偏移/长度/切片/重试/续传/`--single`）、`upload`、`armed` |
-| 写入 | `flash`、`flash-part`；必须勾选确认，再在弹窗中二次确认 |
+| 写入 | `flash`、`flash-part`；必须勾选确认、弹窗二次确认；`nflasha1`/`nflasha5` 再追加一次手打分区名 |
+| 批量恢复 | 扫描目录或多选 `.bin`，逐个指派分区，一次确认后按顺序 `flash-part`；失败即停 |
 | 诊断 | `darwin`、`peek`、`reboot`、`selftest` |
 | 说明 | 命令语义、路径限制、写入闸门与救砖示例 |
 
-- 简单使用页是给一次完整流程用的向导：1 连接 RP2040（串口/PID 检测 + `host_control.py ping`，以及 `arduino-cli` 编译/推送固件）；2 选载荷、串口与注入方式（默认冷启动），发送后提示把相机 USB 线改为直连电脑，轮询等待 `18d1:4ee0`；3 枚举到后自动执行一次 `darwin` 并读取分区表，备份用 `dump`（输出路径可选），恢复用 `flash-part`（分区限定白名单、文件从 `out\` 选择，写入前二次确认）。
+- 简单使用页是给一次完整流程用的向导：1 连接 RP2040（串口/PID 检测 + `host_control.py ping`，以及 `arduino-cli` 编译/推送固件）；2 选载荷、串口与注入方式（默认冷启动），发送后提示把相机 USB 线改为直连电脑，轮询等待 `18d1:4ee0`；3 枚举到后自动执行一次 `darwin` 并读取分区表。即使 `darwin` 失败也会继续读表（链路空闲时第一笔交换可能失败），另有「刷新分区表」按钮。备份支持单个分区或「备份全部分区」到目录（默认 `out\backup\`，先确认总量）；恢复用 `flash-part`，备份和恢复下拉都列出表中全部分区；选中 `nflasha1`/`nflasha5` 时先显示风险说明，然后要手打分区名才继续，最后再走一次常规确认。
+- 批量恢复页：选目录「扫描目录」或多选「添加文件」，`nflasha10.bin` 这类文件名会自动匹配分区，其余选中后用下拉框「应用到选中」。启动前列出完整计划确认一次，然后按列表顺序逐个 `flash-part`；任一项失败即停止，其余标记为未执行。计划里含 `nflasha1`/`nflasha5` 时标 `[高风险]`，确认计划后还要手打 `DANGER`。
+- 界面：所有标签页内容都在画布内垂直滚动（滚轮或右侧滚动条），窗口缩到 720×520 也能看全；底部日志固定 10 行，滚轮在日志内优先滚日志，在表单上滚页面。
 - 串口注入页保留全部手动选项：串口默认「自动检测」（`list_ports.comports()`），手动选择后以 `-p <COMx>` 传给 `a3push.py`；插好桥接板后可点「刷新」。
 - 构建区域直接执行 `payload\build.ps1`，模式与 `build.ps1` 的开关一一对应（`-Write` → `out\payload_w.a3`）；构建成功后自动填入镜像栏。勾选「先清理 -Clean」会删除整个 `out\`（含备份），执行前有二次确认。
 

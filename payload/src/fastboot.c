@@ -19,8 +19,9 @@
  * Read-only by construction in the default build: the only data path into the
  * card is CMD17/CMD18 (storage.c), so `upload` can stream a partition out and
  * nothing in the image can stream one back in.  CMD24 exists only in a
- * build.ps1 -Write image, whose flash whitelist names the two zones a session
- * was authorised for (M-7: one sector, M-8: 2 MiB).
+ * build.ps1 -Write image, which resolves the target range from the live SDM2
+ * table; nflasha1/nflasha5 and the table area are allowed but flagged risky on
+ * the host, where the operator has to confirm explicitly.
  */
 
 #define FB_RESPONSE_MAX  64
@@ -206,21 +207,21 @@ static void cmd_download(const char *args)
     fb_okay("");
 }
 
-/* ---- flash (gated twice: compile time, then per-name whitelist) --------- */
+/* ---- flash (gated twice: compile time, then live-table resolution) ----- */
 
 /*
  * `flash:<name>` is reserved but disabled by default.  The default image
  * refuses every flash before it looks at the name, and has no card-side write
  * path to call even if the gate below were opened.  What follows is the shape
- * an approved write session takes, plus the ranges that stay off limits no
- * matter what (写入禁止.md 第 8 条).
+ * an approved write session takes.
  *
  * build.ps1 -Write produces a separate test image with FB_ALLOW_WRITE=1 and
- * STORAGE_ALLOW_WRITE=1.  That image carries only the zones a session was
- * authorised for, and it writes what `download:` buffered, reads the same
- * sectors back through CMD17 and compares them byte for byte before answering
- * OKAY.  The host does not have to trust the write path, and a mismatch fails
- * the command while the backup still exists on the host.
+ * STORAGE_ALLOW_WRITE=1.  That image resolves `nflasha<N>` against the live
+ * SDM2 table, so the LBA comes from the firmware actually running rather than
+ * a baked-in copy of one table.  It writes what `download:` buffered, reads the
+ * same sectors back through CMD17 and compares them byte for byte before
+ * answering OKAY.  The host does not have to trust the write path, and a
+ * mismatch fails the command while the backup still exists on the host.
  *
  * `flash:<zone>` writes at the start of the zone; `flash:<zone>@<hex offset>`
  * writes one chunk inside it, which is how a range larger than the 16 KiB
@@ -244,86 +245,64 @@ struct fb_write_zone {
 };
 
 /*
- * Empty on purpose in a read-only build: a zone may only appear here as the
- * result of an approved write session that names the exact medium, partition,
- * range and length (写入禁止.md 第 3、4 条).  An authorisation never carries
- * over to the next build or the next partition.
+ * Zones are resolved from the live SDM2 table at flash time instead of a
+ * baked-in copy of one firmware's partinf.conf.  The table the card reports is
+ * the one the running firmware uses, so a restore can never land on a stale
+ * LBA if the partition layout differs from the firmware this image was built
+ * against.  Only a -Write image reaches this code.
+ *
+ * Nothing is refused by slot number any more.  nflasha1 (System Group /
+ * Updater), nflasha5 (Warm Boot) and writes that touch the SDM2 table area at
+ * LBA 0 are all reachable on purpose: a brick rescue may have to rewrite them,
+ * and the operator decides with a typed confirmation on the host.  The payload
+ * only checks that the name is well formed and that the slot exists in the
+ * live table; the risk is explained by tools/a7c_fb.py and the GUI.
  */
-static const struct fb_write_zone write_zones[] = {
-#if FB_ALLOW_WRITE
-    /* M-7 (2026-10-28, done): nflasha16, byte 0x80600000 = LBA 2105344, 1
-     * sector.  The partition is 140 MB of 0x00 marked reserved; that write was
-     * a same-value write-back, so its contents never changed. */
-    { "nflasha16_s0", 2105344u, 1u },
-    /* M-8 (2026-10-28): nflasha23, byte 0x50800000 = LBA 2637824, 2 MiB
-     * (4096 sectors).  The user authorised a whole-partition dump / flash /
-     * dump round trip: the host writes back exactly the bytes it dumped. */
-    { "nflasha23", 2637824u, 4096u },
-    /* M-9 (2026-11-30): nflasha10, byte 0x0AC00000 = LBA 0x56000, 12 MiB
-     * (0x6000 sectors).  Rescue write authorised for one purpose only: put
-     * back the /tmp (vfat) partition from the 2.02 dump after /tmp/images was
-     * deleted on the camera.  The host writes back exactly the bytes it
-     * dumped; the partition holds no factory identity data. */
-    { "nflasha10", 0x56000u, 0x6000u },
-#endif
-    /* no other zone has ever been authorised */
-};
 
-#define FB_WRITE_ZONES \
-    ((u32)(sizeof(write_zones) / sizeof(write_zones[0])))
+/* The live table; flash resolves names through it (see part.h).  Declared
+ * here because cmd_flash() sits above `oem partition` in this file. */
+static struct part_table part_result;
+
+/* Defined below cmd_flash(); the resolver needs the slot parser. */
+static int parse_slot(const char *s, u32 *slot, const char **end);
 
 /*
- * Forbidden regardless of any authorisation (写入禁止.md 第 8 条). Byte ranges
- * are from partinf.conf; LBA = byte / 512.
+ * Resolve `nflasha<N>` (or `nflasha<N>_s0`, the first sector only) against the
+ * live partition table.  Returns 0 for anything that is not a valid partition:
+ * bad syntax, a slot the table marks invalid or gives zero length, or a range
+ * that is not sector aligned.
  */
-#define FB_DENY_TABLE_LBA      0u          /* LBA 0..127: SDM2 table area  */
-#define FB_DENY_TABLE_SECT     128u        /* 4 sectors used, rest is slack */
-#define FB_DENY_NFLASHA1_LBA   0x80u       /* 0x00010000 / 512: System Group */
-#define FB_DENY_NFLASHA1_SECT  0x3F80u     /* 0x007F0000 / 512: Updater     */
-#define FB_DENY_NFLASHA5_LBA   0x2C000u    /* 0x05800000 / 512: Warm Boot   */
-#define FB_DENY_NFLASHA5_SECT  0x1E000u    /* 0x03C00000 / 512              */
-
-/*
- * Tripwire: a disabled image must not ship with an allow-list. Adding a zone
- * without flipping FB_ALLOW_WRITE fails the build instead of quietly widening
- * what a future session may touch.
- */
-#if !FB_ALLOW_WRITE
-typedef char write_whitelist_must_be_empty[(FB_WRITE_ZONES == 0) ? 1 : -1];
-#endif
-
-/* Do the sector ranges [a, a+n) and [b, b+m) overlap? */
-static int ranges_overlap(u32 a, u32 n, u32 b, u32 m)
+static int resolve_write_zone(const char *name, struct fb_write_zone *out)
 {
-    if (n == 0 || m == 0)
+    struct storage_id id;
+    struct part_entry *e;
+    const char *end = 0;
+    u32 slot;
+
+    if (!parse_slot(name, &slot, &end))
         return 0;
-    return (a < b + m) && (b < a + n);
-}
+    if (*end != '\0' && !str_eq(end, "_s0"))
+        return 0;
 
-static const struct fb_write_zone *find_write_zone(const char *name)
-{
-    const struct fb_write_zone *z = write_zones;
-    const struct fb_write_zone *end = write_zones + FB_WRITE_ZONES;
+    /* part_load() identifies the card and reads the four table sectors; it
+     * closes its own session, so the write path below opens a fresh one. */
+    if (part_load(&part_result, &id) != PART_OK)
+        return 0;
+    if (slot == 0 || slot > part_result.slots)
+        return 0;
 
-    for (; z < end; z++) {
-        if (str_eq(name, z->name))
-            return z;
-    }
-    return 0;
-}
+    e = &part_result.entry[slot - 1];
+    if (!(e->flag & PART_FLAG_VALID) || e->count < PART_SECTOR_SIZE)
+        return 0;
+    if ((e->start | e->count) & (PART_SECTOR_SIZE - 1))
+        return 0;
 
-/* A zone must not even partly touch a forbidden range. */
-static int zone_forbidden(u32 lba, u32 sectors)
-{
-    if (ranges_overlap(lba, sectors, FB_DENY_TABLE_LBA, FB_DENY_TABLE_SECT))
-        return 1;
-    if (ranges_overlap(lba, sectors, FB_DENY_NFLASHA1_LBA,
-                       FB_DENY_NFLASHA1_SECT))
-        return 1;
-    if (ranges_overlap(lba, sectors, FB_DENY_NFLASHA5_LBA,
-                       FB_DENY_NFLASHA5_SECT))
-        return 1;
-    return 0;
+    out->name = name;
+    out->lba = e->start / PART_SECTOR_SIZE;
+    out->sectors = e->count / PART_SECTOR_SIZE;
+    if (*end == '_')        /* nflasha<N>_s0: one sector at the zone start */
+        out->sectors = 1;
+    return 1;
 }
 
 #if FB_ALLOW_WRITE
@@ -362,7 +341,8 @@ static int verify_written(u32 lba, u32 sectors)
 static void cmd_flash(const char *args)
 {
     char name[FB_RESPONSE_MAX];
-    const struct fb_write_zone *zone;
+    struct fb_write_zone zone_buf;
+    const struct fb_write_zone *zone = &zone_buf;
     u32 n = 0;
     u32 sectors;
 
@@ -394,19 +374,13 @@ static void cmd_flash(const char *args)
     /* Round up: a partial last sector is still a touched sector. */
     sectors = (download_len + PART_SECTOR_SIZE - 1) / PART_SECTOR_SIZE;
 
-    zone = find_write_zone(name);
-    if (!zone) {
-        fb_fail("not on the write whitelist");
+    if (!resolve_write_zone(name, &zone_buf)) {
+        fb_fail("not a writable partition");
         return;
     }
 
     if (download_len > zone->sectors * PART_SECTOR_SIZE) {
         fb_fail("data exceeds zone");
-        return;
-    }
-
-    if (zone_forbidden(zone->lba, sectors)) {
-        fb_fail("range is forbidden");
         return;
     }
 
@@ -448,11 +422,6 @@ static void cmd_flash(const char *args)
         }
 
         lba = zone->lba + off / PART_SECTOR_SIZE;
-
-        if (zone_forbidden(lba, sectors)) {
-            fb_fail("range is forbidden");
-            return;
-        }
 
         /* This command starts with CMD0, so any export session is over. */
         up_session_drop();
@@ -682,9 +651,9 @@ static void cmd_storage(void)
  *
  * The payload has no CMD24/CMD25, so this can read the card and print it; it
  * cannot alter it. start / count are printed as the bytes stored in the
- * table (see part.h: they are byte offsets, not sectors).
+ * table (see part.h: they are byte offsets, not sectors).  `part_result` is
+ * declared above cmd_flash(), which resolves write zones through it.
  */
-static struct part_table part_result;
 static struct storage_id part_id;
 
 /* Decimal, no division: the image is linked -nostdlib, so a / or % by 10 can

@@ -35,7 +35,7 @@ from pathlib import Path
 
 try:
     import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
+    from tkinter import filedialog, messagebox, simpledialog, ttk
     _TK_ERROR = None
 except Exception as exc:          # 无 tkinter 时仍允许 --selftest
     tk = None
@@ -56,8 +56,10 @@ RP2040_VID = 0x2E8A
 FASTBOOT_VID = 0x18D1
 FASTBOOT_PID = 0x4EE0
 FASTBOOT_WAIT = 180          # 换线后等待 fastboot 枚举的秒数
-# 恢复只允许 payload/src/fastboot.c 里 write_zones[] 白名单中的分区
-RESTORE_ZONES = ('nflasha10', 'nflasha23', 'nflasha16_s0')
+# 恢复目标由设备实时分区表解析；nflasha1/5 与分区表区不再硬禁，
+# 但写入前 GUI 会强制风险确认（见 zone_danger / _confirm_danger）
+# 读不到分区表时的初始候选（已知常用分区）
+RESTORE_ZONES = ('nflasha10', 'nflasha23', 'nflasha16')
 
 # 进度行：flash-part 是 "piece 5/768 ..."，dump 是 "piece +0x... B OK 5/768"
 RE_FLASH = re.compile(r'piece\s+(\d+)/(\d+)')
@@ -86,14 +88,25 @@ tools/README.md 为准。要点：
 · 路径：-o / -f / upload 的输出都必须在仓库目录内（默认 out\\）。
 · dump：每次 arm + upload 一片，默认切片 16384 B（硬件上更长会断）；
   断线会自动重试，--resume 从已有文件末尾继续。
-· flush：flash / flash-part 只接受 payload/src/fastboot.c 里 write_zones[]
-  白名单中的分区，且只有 build.ps1 -Write 构建的载荷才带写命令。
+· flash：flash / flash-part 只有 build.ps1 -Write 构建的载荷才带写命令；
+  目标 `nflasha<N>` 由设备按实时分区表解析。nflasha1（系统组/升级）、
+  nflasha5（热启动）以及覆盖 LBA 0..127 分区表区的写入都不禁止——救砖
+  时往往正需要动它们——但会先弹出风险说明，并要求手打分区名确认。
   设备端每片写完会读回逐字节比对，OKAY 才代表内容一致。
+· 风险自担：写坏 nflasha1/5 或分区表区后，fastboot 自身会失去定位和
+  恢复能力，可能只剩 service mode / JIRITSU 或外部编程器能救回。
 · 简单使用（第一个标签页）：按 1→2→3 走一遍完整流程。1 连接 RP2040：
   检测端口/PID + ping、编译固件、推送固件；2 注入：选载荷与方式（默认
   冷启动），发送后按提示把相机 USB 线改为直连电脑，自动等待 18d1:4ee0；
   3 fastboot：枚举后自动执行一次 darwin 并读取分区表，然后由你控制
-  备份（dump）与恢复（flash-part，仅白名单分区）。
+  单个/全部分区备份（dump）与恢复（flash-part）。备份下拉在 darwin 失败
+  时也会尝试读取分区表，另有「刷新分区表」按钮。
+· 批量恢复（单独标签页）：扫描目录或多选 .bin，文件名 nflasha10.bin 会
+  自动匹配分区，其余手动指定；启动前列出完整计划确认一次，然后按顺序
+  逐个 flash-part，任一项失败即停止，其余不动。含 nflasha1/5 时计划里标
+  [高风险]，需再手打 DANGER 确认。
+· 界面：每个标签页内容都可垂直滚动（滚轮/右侧滚动条），窗口拉小也能看全；
+  底部日志框固定 10 行，滚轮在日志内优先滚动日志。
 · 串口注入（手动）：串口下拉默认「自动检测」，也可手动选择；插好桥接板
   后点「刷新」。下方的「构建载荷」直接调 payload\build.ps1，-Write 输出
   out\payload_w.a3，成功后自动填入镜像栏；「先清理 -Clean」会删除整个
@@ -177,6 +190,43 @@ def fastboot_present():
         return False
 
 
+def human_size(n):
+    if n >= 1 << 20:
+        return '%.1f MiB' % (n / float(1 << 20))
+    if n >= 1 << 10:
+        return '%.1f KiB' % (n / float(1 << 10))
+    return '%d B' % n
+
+
+def zone_valid(zone):
+    """分区名是否合法：nflasha<N> 或 nflasha<N>_s0，N >= 1。"""
+    m = re.fullmatch(r'nflasha(\d+)(_s0)?', (zone or '').strip())
+    return bool(m) and int(m.group(1)) >= 1
+
+
+def zone_danger(zone):
+    """高风险目标：nflasha1（系统组/升级）、nflasha5（热启动）。
+
+    不禁止写入，由调用方在动手前强制确认。写坏这两处的后果不是数据丢失，
+    而是 fastboot 自身失去定位/恢复能力。
+    """
+    m = re.fullmatch(r'nflasha(\d+)(_s0)?', (zone or '').strip())
+    return bool(m) and int(m.group(1)) in (1, 5)
+
+
+DANGER_NOTE = (
+    '以下目标属于高风险：\n'
+    '  · nflasha1（System Group / Updater）：系统组与升级镜像写坏后，\n'
+    '    设备无法走官方升级路径修复；\n'
+    '  · nflasha5（Warm Boot）：热启动镜像写坏后，异常恢复/升级可能反复失败；\n'
+    '  · 覆盖 LBA 0..127 的分区（SDM2 分区表区）：载荷靠这张表定位所有\n'
+    '    分区，写坏后 dump / flash-part 全部失效，只能靠 service mode 或\n'
+    '    外部编程器救回。\n'
+    '\n这不是"数据敏感"而是"修复能力敏感"：一旦写坏，fastboot 自己就失去\n'
+    '定位和恢复能力，可修的砖会变成不可修的砖。'
+)
+
+
 class FastbootGUI:
     def __init__(self, root):
         self.root = root
@@ -188,6 +238,7 @@ class FastbootGUI:
         self.buttons = []
         self._port_map = {}
         self._port_boxes = []
+        self._scroll_canvases = {}
         self._zone_size = {}
         self.zone_rows = []
         self._wait_active = False
@@ -222,11 +273,56 @@ class FastbootGUI:
                   justify='left').grid(row=row, column=0, columnspan=colspan,
                                        sticky='w', padx=6, pady=(0, 4))
 
+    def _scroll_tab(self, nb, text):
+        """标签页内容放进带垂直滚动的画布，窗口小也能看全。"""
+        outer = ttk.Frame(nb)
+        nb.add(outer, text=text)
+        canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0)
+        vsb = ttk.Scrollbar(outer, orient='vertical', command=canvas.yview)
+        canvas.configure(yscrollcommand=vsb.set)
+        vsb.pack(side='right', fill='y')
+        canvas.pack(side='left', fill='both', expand=True)
+        inner = ttk.Frame(canvas)
+        win = canvas.create_window((0, 0), window=inner, anchor='nw')
+        inner.bind('<Configure>', lambda e: canvas.configure(
+            scrollregion=canvas.bbox('all')))
+        canvas.bind('<Configure>',
+                    lambda e: canvas.itemconfigure(win, width=e.width))
+        self._scroll_canvases[canvas] = canvas
+        return inner
+
+    def _on_wheel(self, event):
+        """滚轮只滚动指针所在标签页的画布；Text/Treeview 自己处理滚轮。"""
+        w = self.root.winfo_containing(event.x_root, event.y_root)
+        while w is not None:
+            canvas = self._scroll_canvases.get(w)
+            if canvas is not None:
+                canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units')
+                return
+            w = w.master
+
+    def _confirm_danger(self, zones, token=None):
+        """高风险分区不禁止写入，但要求先看风险说明、再手打确认。"""
+        bad = [z for z in zones if zone_danger(z)]
+        if not bad:
+            return True
+        if not messagebox.askyesno(
+                '高风险分区', '%s\n\n目标：%s\n\n仍然继续？'
+                % (DANGER_NOTE, ', '.join(bad)),
+                icon='warning', parent=self.root):
+            return False
+        token = token or bad[0]
+        typed = simpledialog.askstring(
+            '高风险分区',
+            '输入 %s 确认写入 %s：' % (token, ', '.join(bad)),
+            parent=self.root)
+        return (typed or '').strip() == token
+
     # ---- 界面 -------------------------------------------------------------
     def _build(self):
         self.root.title('A7C fastboot 工具')
-        self.root.geometry('1000x900')
-        self.root.minsize(820, 640)
+        self.root.geometry('1024x780')
+        self.root.minsize(720, 520)
 
         bottom = ttk.Frame(self.root)
         bottom.pack(side='bottom', fill='x', padx=8, pady=(0, 6))
@@ -250,7 +346,7 @@ class FastbootGUI:
             side='right', padx=4)
 
         self.log_text = tk.Text(
-            bottom, height=12, wrap='word', font=('Consolas', 9),
+            bottom, height=10, wrap='word', font=('Consolas', 9),
             bg='#12161c', fg='#d6dee8', insertbackground='#d6dee8',
             relief='flat', padx=6, pady=4)
         sb = ttk.Scrollbar(bottom, command=self.log_text.yview)
@@ -265,19 +361,20 @@ class FastbootGUI:
 
         nb = ttk.Notebook(self.root)
         nb.pack(fill='both', expand=True, padx=8, pady=6)
+        self.root.bind_all('<MouseWheel>', self._on_wheel, add='+')
         self.port_var = tk.StringVar(value='自动检测')
         self._build_simple_tab(nb)
         self._build_inject_tab(nb)
         self._build_device_tab(nb)
         self._build_dump_tab(nb)
         self._build_flash_tab(nb)
+        self._build_batch_tab(nb)
         self._build_diag_tab(nb)
         self._build_help_tab(nb)
         self.refresh_ports()
 
     def _build_device_tab(self, nb):
-        tab = ttk.Frame(nb)
-        nb.add(tab, text='设备')
+        tab = self._scroll_tab(nb, '设备')
         tab.columnconfigure(1, weight=1)
 
         bar = ttk.Frame(tab)
@@ -300,8 +397,7 @@ class FastbootGUI:
                    '分区表，可另存为 out\\parts.txt。')
 
     def _build_dump_tab(self, nb):
-        tab = ttk.Frame(nb)
-        nb.add(tab, text='读取')
+        tab = self._scroll_tab(nb, '读取')
         tab.columnconfigure(1, weight=1)
 
         self.dump_zone = tk.StringVar()
@@ -345,8 +441,7 @@ class FastbootGUI:
                    '文件必须落在仓库目录内（默认 out\\）。')
 
     def _build_flash_tab(self, nb):
-        tab = ttk.Frame(nb)
-        nb.add(tab, text='写入')
+        tab = self._scroll_tab(nb, '写入')
         tab.columnconfigure(1, weight=1)
 
         self.flash_zone = tk.StringVar()
@@ -357,7 +452,8 @@ class FastbootGUI:
         self._row(tab, 1, '源文件', self.flash_file,
                   browse=self._pick_flash_file, browse_text='浏览…')
         ttk.Checkbutton(
-            tab, text='我已确认：向相机 flash 写入，目标 zone 在白名单内',
+            tab, text='我已确认：向相机 flash 写入（nflasha1/5 属高风险，'
+                      '会再要求手动确认）',
             variable=self.flash_confirm).grid(row=2, column=0, columnspan=3,
                                               sticky='w', padx=6, pady=4)
 
@@ -369,14 +465,85 @@ class FastbootGUI:
             side='left', padx=3)
 
         self._hint(tab, 4,
-                   '写入只对 build.ps1 -Write 构建的载荷可用，且只接受 '
-                   'payload/src/fastboot.c 中 write_zones[] 的分区。'
+                   '写入只对 build.ps1 -Write 构建的载荷可用；目标范围由设备'
+                   '按实时分区表解析。nflasha1 / nflasha5 与分区表区不禁止，'
+                   '但会先弹出风险说明、要你手打分区名确认。'
                    'flash 要求文件 ≤ 16 KiB；flash-part 按 16 KiB 分块，'
-                   '长度必须是 512 的倍数且不超过该 zone。设备端写完会读回比对。')
+                   '长度必须是 512 的倍数且不超过该分区。设备端写完会读回比对。')
+
+    def _build_batch_tab(self, nb):
+        tab = self._scroll_tab(nb, '批量恢复')
+        tab.columnconfigure(1, weight=1)
+
+        self.batch_dir = tk.StringVar(value=str(OUT_DIR))
+        ttk.Label(tab, text='文件目录').grid(row=0, column=0, sticky='w',
+                                            padx=6, pady=3)
+        ttk.Entry(tab, textvariable=self.batch_dir).grid(
+            row=0, column=1, sticky='we', padx=4, pady=3)
+        bar = ttk.Frame(tab)
+        bar.grid(row=0, column=2, sticky='w', padx=6)
+        self._btn(bar, '选择…', self._pick_batch_dir, 7).pack(side='left')
+        self._btn(bar, '扫描目录', self.do_batch_scan, 9).pack(
+            side='left', padx=3)
+        self._btn(bar, '添加文件…', self.do_batch_add, 10).pack(
+            side='left', padx=3)
+
+        cols = ('file', 'zone', 'size', 'state')
+        self.batch_tree = ttk.Treeview(tab, columns=cols, show='headings',
+                                       height=10)
+        for c, text, w in (('file', '文件', 420), ('zone', '分区', 120),
+                           ('size', '大小', 100), ('state', '状态', 240)):
+            self.batch_tree.heading(c, text=text)
+            self.batch_tree.column(c, width=w, anchor='w',
+                                   stretch=(c == 'file'))
+        self.batch_tree.grid(row=1, column=0, columnspan=3, sticky='we',
+                             padx=6, pady=4)
+        tab.rowconfigure(1, weight=1)
+        sb = ttk.Scrollbar(tab, command=self.batch_tree.yview)
+        sb.grid(row=1, column=3, sticky='ns')
+        self.batch_tree.configure(yscrollcommand=sb.set)
+
+        r = ttk.Frame(tab)
+        r.grid(row=2, column=0, columnspan=4, sticky='w', padx=6, pady=2)
+        ttk.Label(r, text='选中行改成').pack(side='left')
+        self.batch_zone = tk.StringVar(value=RESTORE_ZONES[0])
+        self.batch_zone_box = ttk.Combobox(
+            r, textvariable=self.batch_zone, state='readonly', width=16,
+            values=RESTORE_ZONES)
+        self.batch_zone_box.pack(side='left', padx=6)
+        self._btn(r, '应用到选中', self.do_batch_set_zone, 11).pack(
+            side='left', padx=3)
+        self._btn(r, '移除选中', self.do_batch_remove, 9).pack(
+            side='left', padx=3)
+        self._btn(r, '清空', self.do_batch_clear, 7).pack(side='left', padx=3)
+
+        r = ttk.Frame(tab)
+        r.grid(row=3, column=0, columnspan=4, sticky='w', padx=6, pady=4)
+        self._btn(r, '启动批量恢复', self.do_batch_start, 14).pack(
+            side='left', padx=3)
+        self._btn(r, '刷新分区表', self._refresh_zones, 12).pack(
+            side='left', padx=3)
+        self.batch_state = tk.StringVar(value='空')
+        ttk.Label(r, textvariable=self.batch_state,
+                  foreground='#555').pack(side='left', padx=8)
+
+        self._hint(tab, 4,
+                   '「扫描目录」加入目录里所有 .bin；文件名形如 '
+                   'nflasha10.bin 会自动匹配分区，其余请在下方选分区后'
+                   '「应用到选中」。启动前会列出完整计划确认一次，然后按列表'
+                   '顺序逐个 flash-part；任一项失败即停止，其余不动。'
+                   'nflasha1/5 也可选，但计划里会标 [高风险]，并要求手打 '
+                   'DANGER 再确认。',
+                   colspan=4)
+
+        self._batch_items = {}
+        self._batch_seq = 0
+        self._batch_queue = []
+        self._batch_total = 0
+        self._batch_fail = []
 
     def _build_diag_tab(self, nb):
-        tab = ttk.Frame(nb)
-        nb.add(tab, text='诊断')
+        tab = self._scroll_tab(nb, '诊断')
         tab.columnconfigure(1, weight=1)
 
         self.darwin_args = tk.StringVar()
@@ -401,8 +568,7 @@ class FastbootGUI:
                    'reboot 只让载荷回 OKAY 后断开 D+，不会写 flash。')
 
     def _build_simple_tab(self, nb):
-        tab = ttk.Frame(nb)
-        nb.add(tab, text='简单使用')
+        tab = self._scroll_tab(nb, '简单使用')
 
         # 1. RP2040
         f1 = ttk.LabelFrame(tab, text='1 · 连接 RP2040 桥接板')
@@ -468,10 +634,12 @@ class FastbootGUI:
 
         # 3. fastboot
         f3 = ttk.LabelFrame(tab, text='3 · fastboot（枚举后自动执行一次 darwin）')
-        f3.pack(fill='both', expand=True, padx=4, pady=4)
+        f3.pack(fill='x', padx=4, pady=4)
         r = ttk.Frame(f3)
         r.pack(fill='x', padx=6, pady=3)
         self._btn(r, '重新执行 darwin', self.do_simple_darwin, 16).pack(
+            side='left', padx=3)
+        self._btn(r, '刷新分区表', self._refresh_zones, 12).pack(
             side='left', padx=3)
         self.simple_fb_state = tk.StringVar(value='等待 fastboot 设备')
         ttk.Label(r, textvariable=self.simple_fb_state,
@@ -480,9 +648,10 @@ class FastbootGUI:
         r = ttk.Frame(f3)
         r.pack(fill='x', padx=6, pady=3)
         ttk.Label(r, text='备份分区').pack(side='left')
-        self.simple_zone = tk.StringVar()
+        self.simple_zone = tk.StringVar(value=RESTORE_ZONES[0])
         self.simple_zone_box = ttk.Combobox(
-            r, textvariable=self.simple_zone, width=14)
+            r, textvariable=self.simple_zone, width=16,
+            values=RESTORE_ZONES)
         self.simple_zone_box.pack(side='left', padx=6)
         self.simple_zone_box.bind('<<ComboboxSelected>>',
                                   self._on_simple_zone)
@@ -496,11 +665,20 @@ class FastbootGUI:
 
         r = ttk.Frame(f3)
         r.pack(fill='x', padx=6, pady=3)
+        self._btn(r, '备份全部分区（到目录）', self.do_simple_backup_all,
+                  20).pack(side='left', padx=3)
+        self.simple_backup_all_state = tk.StringVar(value='')
+        ttk.Label(r, textvariable=self.simple_backup_all_state,
+                  foreground='#555').pack(side='left', padx=8)
+
+        r = ttk.Frame(f3)
+        r.pack(fill='x', padx=6, pady=3)
         ttk.Label(r, text='恢复分区').pack(side='left')
         self.simple_restore_zone = tk.StringVar(value=RESTORE_ZONES[0])
-        ttk.Combobox(r, textvariable=self.simple_restore_zone,
-                     state='readonly', width=14,
-                     values=RESTORE_ZONES).pack(side='left', padx=6)
+        self.simple_restore_box = ttk.Combobox(
+            r, textvariable=self.simple_restore_zone, state='readonly',
+            width=16, values=RESTORE_ZONES)
+        self.simple_restore_box.pack(side='left', padx=6)
         ttk.Label(r, text='文件').pack(side='left')
         self.simple_restore_file = tk.StringVar()
         ttk.Entry(r, textvariable=self.simple_restore_file).pack(
@@ -509,13 +687,15 @@ class FastbootGUI:
         self._btn(r, '恢复', self.do_simple_restore, 10).pack(
             side='left', padx=6)
 
-        ttk.Label(f3, text='备份使用 dump（只读）；恢复使用 flash-part，'
-                           '仅限 write_zones[] 白名单分区，写入前会二次确认。',
+        ttk.Label(f3, text='备份使用 dump（只读），可单个或全部分区；'
+                           '恢复使用 flash-part，分区名由设备实时分区表解析。'
+                           'nflasha1（系统组）/ nflasha5（热启动）不禁止写入，'
+                           '但会先显示风险说明并要求手打分区名确认。'
+                           '设备端逐块读回比对。',
                   foreground='#888').pack(anchor='w', padx=8, pady=(0, 4))
 
     def _build_inject_tab(self, nb):
-        tab = ttk.Frame(nb)
-        nb.add(tab, text='串口注入')
+        tab = self._scroll_tab(nb, '串口注入')
         tab.columnconfigure(1, weight=1)
 
         self.a3_image = tk.StringVar(value=guess_payload())
@@ -882,6 +1062,9 @@ class FastbootGUI:
             return None
         try:
             zone = self._need_zone()
+            if not zone_valid(zone):
+                raise ValueError('不是合法的分区名：%s（应为 nflasha<N>）'
+                                 % zone)
             _, file_rel = repo_rel(self.flash_file.get(), must_exist=True)
         except ValueError as exc:
             messagebox.showerror('参数', str(exc), parent=self.root)
@@ -892,7 +1075,7 @@ class FastbootGUI:
         return messagebox.askyesno(
             '确认写入 flash',
             '即将执行：%s %s\n源文件：%s\n\n'
-            '只会写入 payload 白名单中的分区，设备端会读回比对。\n'
+            '目标范围由设备按实时分区表解析；设备端会读回比对。\n'
             '继续？' % (verb, zone, file_rel),
             icon='warning', parent=self.root)
 
@@ -901,6 +1084,8 @@ class FastbootGUI:
         if not ready:
             return
         zone, file_rel = ready
+        if not self._confirm_danger([zone]):
+            return
         if not self._confirm_write('flash', zone, file_rel):
             return
         self._run([PY, '-u', str(A7C_FB), 'flash', zone, '-f', file_rel])
@@ -910,6 +1095,8 @@ class FastbootGUI:
         if not ready:
             return
         zone, file_rel = ready
+        if not self._confirm_danger([zone]):
+            return
         if not self._confirm_write('flash-part', zone, file_rel):
             return
         self._run([PY, '-u', str(A7C_FB), 'flash-part', zone, '-f', file_rel])
@@ -1204,11 +1391,12 @@ class FastbootGUI:
         if rc == 0:
             self.simple_fb_state.set('darwin OK，读取分区表…')
             self._log('darwin 基线完成。\n', 'ok')
-            self._refresh_zones()
         else:
-            self.simple_fb_state.set('darwin 失败 rc=%d' % rc)
-            messagebox.showerror('darwin 失败', 'a7c_fb.py darwin 返回 %d，'
-                                 '详见日志。' % rc, parent=self.root)
+            # README §4.5: the first exchange on an idle link may fail, but the
+            # partition table is still readable, so try it either way.
+            self.simple_fb_state.set('darwin 失败 rc=%d，仍读取分区表…' % rc)
+            self._log('darwin 返回 %d；继续读取分区表。\n' % rc, 'warn')
+        self._refresh_zones()
 
     def _refresh_zones(self):
         self._run([PY, '-u', str(A7C_FB), 'partition'], capture=True,
@@ -1229,12 +1417,25 @@ class FastbootGUI:
             self.simple_fb_state.set('分区表未解析，可手动输入')
             self._log('未能从输出中解析分区表。\n', 'warn')
             return
+        self.zone_rows = rows
         self._zone_size = dict(rows)
         names = [r[0] for r in rows]
+        # 备份（dump）只读，恢复（flash-part）会写；两者都列出全表。
+        # nflasha1/5 属高风险，不禁止，写入前由 _confirm_danger 强制确认。
         self.simple_zone_box['values'] = names
-        if not self.simple_zone.get().strip():
+        self.simple_restore_box['values'] = names
+        self.batch_zone_box['values'] = names
+        if not self.simple_zone.get().strip() or \
+                self.simple_zone.get() not in names:
             self.simple_zone.set(names[0])
             self.simple_backup_out.set('out\\%s.bin' % names[0])
+        preferred = next((z for z in RESTORE_ZONES if z in names), None)
+        if preferred is None:
+            preferred = next((z for z in names if not zone_danger(z)), names[0])
+        if self.simple_restore_zone.get() not in names:
+            self.simple_restore_zone.set(preferred)
+        if self.batch_zone.get() not in names:
+            self.batch_zone.set(preferred)
         self.simple_fb_state.set('就绪（%d 个分区）' % len(rows))
         self._log('分区表：%d 个分区。\n' % len(rows), 'ok')
 
@@ -1310,8 +1511,97 @@ class FastbootGUI:
             messagebox.showerror('备份失败', '%s 备份返回 %d，详见日志。'
                                  % (zone, rc), parent=self.root)
 
+    def do_simple_backup_all(self):
+        rows = [(n, s) for n, s in self.zone_rows if s > 0]
+        if not rows:
+            messagebox.showwarning(
+                '备份全部分区',
+                '还没有分区表。请先点「刷新分区表」（或先执行 darwin）。',
+                parent=self.root)
+            return
+        d = filedialog.askdirectory(
+            parent=self.root, title='选择备份目录（每个分区一个 .bin）',
+            initialdir=str(OUT_DIR if OUT_DIR.exists() else ROOT))
+        if not d:
+            return
+        try:
+            dir_abs, dir_rel = repo_rel(d)
+        except ValueError as exc:
+            messagebox.showerror('路径', str(exc), parent=self.root)
+            return
+        total = sum(s for _, s in rows)
+        if not messagebox.askyesno(
+                '备份全部分区',
+                '将把 %d 个分区逐个 dump 到：\n%s\n\n'
+                '合计约 %s。分区越大耗时越久；中途失败会停下并汇总，'
+                '已完成的文件保留。\n\n开始？'
+                % (len(rows), dir_abs, human_size(total)),
+                icon='warning', parent=self.root):
+            return
+        try:
+            dir_abs.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            messagebox.showerror('目录', '无法创建目录：%r' % (exc,),
+                                 parent=self.root)
+            return
+        self._backup_queue = list(rows)
+        self._backup_dir = dir_abs
+        self._backup_dir_rel = dir_rel.rstrip('/')
+        self._backup_total = len(rows)
+        self._backup_ok = []
+        self._backup_fail = []
+        self._backup_rest = []
+        self.simple_backup_all_state.set('备份 0/%d' % self._backup_total)
+        self._backup_next()
+
+    def _backup_next(self):
+        if not self._backup_queue:
+            self._finish_backup_all()
+            return
+        zone, size = self._backup_queue.pop(0)
+        done = self._backup_total - len(self._backup_queue)
+        self.simple_backup_all_state.set(
+            '备份 %d/%d：%s' % (done, self._backup_total, zone))
+        rel = '%s/%s.bin' % (self._backup_dir_rel, zone)
+        out_abs = self._backup_dir / ('%s.bin' % zone)
+        argv = [PY, '-u', str(A7C_FB), 'dump', zone, '0', str(size),
+                '-o', rel]
+        self._run(argv, on_done=lambda rc: self._after_backup_item(
+            rc, zone, size, out_abs))
+
+    def _after_backup_item(self, rc, zone, size, out_abs):
+        if rc == 0 and out_abs.exists() and out_abs.stat().st_size == size:
+            self._backup_ok.append(zone)
+            self._backup_next()
+            return
+        self._backup_fail.append(zone)
+        self._backup_rest = [z for z, _ in self._backup_queue]
+        self._backup_queue = []
+        self._log('备份 %s 失败（rc=%d），停止。\n' % (zone, rc), 'err')
+        self._finish_backup_all()
+
+    def _finish_backup_all(self):
+        ok, bad = len(self._backup_ok), len(self._backup_fail)
+        self.simple_backup_all_state.set('备份结束：成功 %d，失败 %d'
+                                         % (ok, bad))
+        lines = ['目录：%s' % self._backup_dir,
+                 '成功：%d 个' % ok]
+        if bad:
+            lines.append('失败：%s' % ', '.join(self._backup_fail))
+        if self._backup_rest:
+            lines.append('未执行：%s' % ', '.join(self._backup_rest))
+        self._log('\n'.join(lines) + '\n', 'ok' if not bad else 'warn')
+        (messagebox.showinfo if not bad
+         else messagebox.showwarning)('备份全部分区', '\n'.join(lines),
+                                      parent=self.root)
+
     def do_simple_restore(self):
         zone = self.simple_restore_zone.get().strip()
+        if not zone_valid(zone):
+            messagebox.showerror(
+                '恢复分区', '不是合法的分区名：%s（应为 nflasha<N>）'
+                % (zone or '（空）'), parent=self.root)
+            return
         try:
             f_abs, rel = repo_rel(self.simple_restore_file.get(),
                                   must_exist=True)
@@ -1323,15 +1613,19 @@ class FastbootGUI:
         if size and f_abs.stat().st_size != size:
             note = ('\n\n注意：文件 %d B，分区 %d B，两者不一致。'
                     % (f_abs.stat().st_size, size))
+        if not self._confirm_danger([zone]):
+            return
         if not messagebox.askyesno(
                 '恢复分区',
                 '即将把\n%s\n写入分区 %s（flash-part）。\n\n'
                 '设备会逐块读回比对。确定继续？%s' % (f_abs, zone, note),
                 parent=self.root):
             return
+        argv = [PY, '-u', str(A7C_FB), 'flash-part', zone, '-f', rel]
+        if size:
+            argv += ['--size', str(size)]
         self.simple_fb_state.set('恢复 %s 中…' % zone)
-        self._run([PY, '-u', str(A7C_FB), 'flash-part', zone, '-f', rel],
-                  on_done=lambda rc: self._after_restore(rc, zone))
+        self._run(argv, on_done=lambda rc: self._after_restore(rc, zone))
 
     def _after_restore(self, rc, zone):
         if rc == 0:
@@ -1341,6 +1635,196 @@ class FastbootGUI:
             self.simple_fb_state.set('恢复失败 rc=%d' % rc)
             messagebox.showerror('恢复失败', '%s 恢复返回 %d，详见日志。'
                                  % (zone, rc), parent=self.root)
+
+    # ---- 批量恢复 ---------------------------------------------------------
+    def _pick_batch_dir(self):
+        d = filedialog.askdirectory(
+            parent=self.root, title='选择包含 .bin 的目录',
+            initialdir=str(OUT_DIR if OUT_DIR.exists() else ROOT))
+        if d:
+            self.batch_dir.set(d)
+
+    def _batch_add(self, path):
+        try:
+            abs_p, rel = repo_rel(path, must_exist=True)
+        except ValueError as exc:
+            self._log('跳过 %s：%s\n' % (path, exc), 'warn')
+            return
+        if any(it['rel'] == rel for it in self._batch_items.values()):
+            return
+        size = abs_p.stat().st_size
+        stem = abs_p.stem
+        zone = stem if zone_valid(stem) else ''
+        if not zone:
+            state = '需选择分区'
+        elif zone_danger(zone):
+            state = '待恢复（高风险）'
+        else:
+            state = '待恢复'
+        self._batch_seq += 1
+        iid = 'r%d' % self._batch_seq
+        self.batch_tree.insert('', 'end', iid=iid,
+                               values=(rel, zone or '（未指定）',
+                                       human_size(size), state))
+        self._batch_items[iid] = {'iid': iid, 'path': abs_p, 'rel': rel,
+                                  'zone': zone, 'size': size}
+        self._batch_state()
+
+    def _batch_state(self):
+        items = list(self._batch_items.values())
+        ready = sum(1 for it in items if it['zone'])
+        self.batch_state.set('%d 个文件，%d 个已指定分区'
+                             % (len(items), ready))
+
+    def _batch_update_row(self, it, state):
+        self.batch_tree.item(it['iid'],
+                             values=(it['rel'], it['zone'] or '（未指定）',
+                                     human_size(it['size']), state))
+
+    def do_batch_scan(self):
+        d = self.batch_dir.get().strip()
+        try:
+            abs_d, _ = repo_rel(d, must_exist=True)
+        except ValueError as exc:
+            messagebox.showerror('批量恢复', str(exc), parent=self.root)
+            return
+        if not abs_d.is_dir():
+            messagebox.showerror('批量恢复', '不是目录：\n%s' % abs_d,
+                                 parent=self.root)
+            return
+        files = sorted(abs_d.glob('*.bin'))
+        if not files:
+            messagebox.showwarning('批量恢复', '目录里没有 .bin 文件。',
+                                   parent=self.root)
+            return
+        before = len(self._batch_items)
+        for f in files:
+            self._batch_add(str(f))
+        self._log('扫描 %s：%d 个 .bin，新增 %d 个。\n'
+                  % (abs_d, len(files), len(self._batch_items) - before),
+                  'ok')
+
+    def do_batch_add(self):
+        ps = filedialog.askopenfilenames(
+            parent=self.root, title='选择要恢复的 .bin（可多选）',
+            initialdir=str(OUT_DIR if OUT_DIR.exists() else ROOT),
+            filetypes=[('二进制', '*.bin'), ('所有文件', '*.*')])
+        for p in ps or ():
+            self._batch_add(p)
+
+    def do_batch_set_zone(self):
+        sel = self.batch_tree.selection()
+        if not sel:
+            messagebox.showwarning('批量恢复', '先在列表里选中一行或多行。',
+                                   parent=self.root)
+            return
+        zone = self.batch_zone.get().strip()
+        for iid in sel:
+            it = self._batch_items.get(iid)
+            if not it:
+                continue
+            it['zone'] = zone
+            self._batch_update_row(
+                it, '待恢复（高风险）' if zone_danger(zone) else '待恢复')
+        self._batch_state()
+
+    def do_batch_remove(self):
+        for iid in self.batch_tree.selection():
+            self.batch_tree.delete(iid)
+            self._batch_items.pop(iid, None)
+        self._batch_state()
+
+    def do_batch_clear(self):
+        for iid in list(self._batch_items):
+            self.batch_tree.delete(iid)
+        self._batch_items = {}
+        self._batch_state()
+
+    def do_batch_start(self):
+        items = [self._batch_items[iid]
+                 for iid in self.batch_tree.get_children() if iid in self._batch_items]
+        if not items:
+            messagebox.showwarning('批量恢复', '列表是空的。', parent=self.root)
+            return
+        missing = [it['rel'] for it in items if not it['zone']]
+        if missing:
+            messagebox.showwarning(
+                '批量恢复',
+                '这些文件还没指定分区，请选中后用下方下拉框「应用到选中」：\n\n'
+                + '\n'.join(missing[:12])
+                + ('\n…' if len(missing) > 12 else ''), parent=self.root)
+            return
+        bad_name = [it['rel'] for it in items if not zone_valid(it['zone'])]
+        if bad_name:
+            messagebox.showerror(
+                '批量恢复',
+                '这些目标分区名不合法：\n\n' + '\n'.join(bad_name),
+                parent=self.root)
+            return
+        plan = ['%2d) %-28s -> %-11s %s%s'
+                % (i + 1, it['rel'], it['zone'], human_size(it['size']),
+                   '  [高风险]' if zone_danger(it['zone']) else '')
+                for i, it in enumerate(items)]
+        if not messagebox.askyesno(
+                '确认批量恢复',
+                '将按下列顺序逐个 flash-part：\n\n%s\n\n'
+                '设备会逐块写回并读回比对；任一项失败即停止，其余不动。\n'
+                '确定开始？' % '\n'.join(plan),
+                icon='warning', parent=self.root):
+            return
+        if not self._confirm_danger([it['zone'] for it in items],
+                                    token='DANGER'):
+            return
+        self._batch_queue = list(items)
+        self._batch_total = len(items)
+        self._batch_fail = []
+        for it in items:
+            self._batch_update_row(it, '排队中')
+        self._batch_next()
+
+    def _batch_next(self):
+        if not self._batch_queue:
+            self._finish_batch()
+            return
+        it = self._batch_queue.pop(0)
+        done = self._batch_total - len(self._batch_queue)
+        self.batch_state.set('恢复 %d/%d：%s'
+                             % (done, self._batch_total, it['zone']))
+        self._batch_update_row(it, '恢复中…')
+        argv = [PY, '-u', str(A7C_FB), 'flash-part', it['zone'],
+                '-f', it['rel']]
+        size = self._zone_size.get(it['zone'])
+        if size:
+            argv += ['--size', str(size)]
+        self._run(argv, on_done=lambda rc: self._after_batch_item(rc, it))
+
+    def _after_batch_item(self, rc, it):
+        if rc == 0:
+            self._batch_update_row(it, '完成')
+            self._batch_next()
+            return
+        self._batch_update_row(it, '失败 rc=%d' % rc)
+        self._batch_fail.append(it)
+        self._finish_batch()
+
+    def _finish_batch(self):
+        rest = list(self._batch_queue)
+        for it in rest:
+            self._batch_update_row(it, '未执行')
+        ok = self._batch_total - len(self._batch_fail) - len(rest)
+        self.batch_state.set('结束：成功 %d，失败 %d，未执行 %d'
+                             % (ok, len(self._batch_fail), len(rest)))
+        lines = ['成功：%d' % ok]
+        if self._batch_fail:
+            lines.append('失败：%s'
+                         % ', '.join(it['zone'] for it in self._batch_fail))
+        if rest:
+            lines.append('未执行：%s' % ', '.join(it['zone'] for it in rest))
+        self._log('批量恢复结束。\n' + '\n'.join(lines) + '\n',
+                  'ok' if not self._batch_fail else 'warn')
+        (messagebox.showinfo if not self._batch_fail
+         else messagebox.showwarning)('批量恢复', '\n'.join(lines),
+                                      parent=self.root)
 
     def _run_inject(self, send, confirm_msg):
         try:

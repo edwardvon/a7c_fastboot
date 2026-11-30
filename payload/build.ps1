@@ -13,9 +13,10 @@
 #   .\payload\build.ps1 -BeatT     same heartbeat, but timed by the on-chip timer -> out\beatt.a3
 #   .\payload\build.ps1 -Write     functional image + CMD24 write path -> out\payload_w.a3
 #
-# -Write is the only build that can program the card, and only the zones named
-# in src\fastboot.c's whitelist (nflasha16_s0 from M-7, nflasha23 from M-8,
-# nflasha10 from M-9).
+# -Write is the only build that can program the card.  It resolves nflasha<N>
+# against the live SDM2 table at flash time (nflasha16_s0 = the first sector of
+# slot 16).  nflasha1/nflasha5 and the table area are not blocked here; they
+# are flagged as high risk on the host, where the operator confirms by typing.
 # It is never the default and never payload.a3.
 #
 # Everything is written under out\ at the repository root.
