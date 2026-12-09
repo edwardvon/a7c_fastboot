@@ -293,7 +293,12 @@ class FastbootGUI:
 
     def _on_wheel(self, event):
         """滚轮只滚动指针所在标签页的画布；Text/Treeview 自己处理滚轮。"""
-        w = self.root.winfo_containing(event.x_root, event.y_root)
+        try:
+            w = self.root.winfo_containing(event.x_root, event.y_root)
+        except (tk.TclError, KeyError):
+            # ttk.Combobox 弹出的候选列表是 Tcl 侧的 toplevel（*.popdown），
+            # 不在 Python 的 widget 树里，winfo_containing 会抛 KeyError。
+            return
         while w is not None:
             canvas = self._scroll_canvases.get(w)
             if canvas is not None:
@@ -1135,9 +1140,10 @@ class FastbootGUI:
             argv.append(img_rel)
         mode = self.a3_mode.get()
         if mode == 'cold':
-            argv.append('--cold')
+            argv += ['--cold', '--no-prompt']
         elif mode == 'stream':
-            argv += ['--stream', self._need(self.a3_stream, '流式秒数')]
+            argv += ['--stream', self._need(self.a3_stream, '流式秒数'),
+                     '--no-prompt']
         if self.a3_probe.get():
             argv.append('--probe')
         if self.a3_entry.get():
@@ -1299,7 +1305,7 @@ class FastbootGUI:
         mode = self.simple_mode.get()
         argv = [PY, '-u', str(A3PUSH), rel]
         if mode.startswith('冷启动'):
-            argv.append('--cold')
+            argv += ['--cold', '--no-prompt']
         elif mode.startswith('流式'):
             try:
                 float(self.simple_stream.get())
@@ -1307,7 +1313,8 @@ class FastbootGUI:
                 messagebox.showerror('流式注入', '秒数不是数字。',
                                      parent=self.root)
                 return
-            argv += ['--stream', self.simple_stream.get().strip()]
+            argv += ['--stream', self.simple_stream.get().strip(),
+                     '--no-prompt']
         port = self._resolve_port()
         if port:
             argv += ['-p', port]

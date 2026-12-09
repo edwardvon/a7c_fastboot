@@ -60,6 +60,7 @@ python tools\a3push.py --entry-test --send --cold
 | `--expect` | `18d1:4ee0` | 注入成功后应枚举的 VID:PID；`none` 表示不检查 |
 | `--q` / `--slow` / `--fast` | 20833 / 12 / 129 | 波形：位周期（ns）/ 慢前导块长度 / 快元胞长度 |
 | `--probe` / `--entry-test` | 关 | 不发镜像，只发固定记录做链路诊断 |
+| `--no-prompt` | 关 | 跳过 `--cold` / `--stream` 的“按回车”等待，供 GUI 与脚本调用 |
 | `--crc-init` | `0xFFFFFFFF` | 诊断用：故意让每条记录的 CRC 失效 |
 
 ### 3.5 报文与判读

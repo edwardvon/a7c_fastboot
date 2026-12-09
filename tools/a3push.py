@@ -269,7 +269,7 @@ def _cold_sense(dev, recs, timeout):
     return t_start
 
 
-def _stream_loop(dev, recs, seconds, gap):
+def _stream_loop(dev, recs, seconds, gap, no_prompt=False):
     """Repeat the whole group until `seconds` elapse; no USB probe.
 
     The carrier hums from the start, so the battery may go in at any moment:
@@ -287,7 +287,8 @@ def _stream_loop(dev, recs, seconds, gap):
     # if no blob follows CMD_CARRIER, so nothing may block between the two.
     print(f"[a3] the group repeats for {seconds:g}s, so being a few seconds off "
           f"does not matter.", flush=True)
-    input("[a3] press Enter the instant you fit the battery ... ")
+    if not no_prompt:
+        input("[a3] press Enter the instant you fit the battery ... ")
 
     dev.carrier(0, quiet=True)
     dev.pull(False)
@@ -340,7 +341,8 @@ def send(dev, recs, args):
         print()
 
     if args.stream:
-        rounds, elapsed = _stream_loop(dev, recs, args.stream, gap)
+        rounds, elapsed = _stream_loop(dev, recs, args.stream, gap,
+                                       args.no_prompt)
         print(f"[a3] {rounds} rounds in {elapsed:.1f}s -- read the LED code")
     elif args.manual:
         print("[a3] 1) pull the camera battery  "
@@ -380,7 +382,9 @@ def send(dev, recs, args):
             print("[a3]        1 long + 4 short (0x2004) = record too long or a "
                   "1.44 s per-record timeout")
             print("[a3]        1 long + 1 short (0x1001) = group never closed")
-        input("[a3] press Enter to arm the carrier (nothing is sent yet) ... ")
+        if not args.no_prompt:
+            input("[a3] press Enter to arm the carrier "
+                  "(nothing is sent yet) ... ")
 
         t_start = _cold_sense(dev, recs, args.wait)
 
@@ -432,7 +436,7 @@ def entry_test_records():
     0xffff1000 is the ROM's own `movw r0,#0x2005; bl 0xffff0d0a`, i.e. flash
     0x2005 (1 long + 5 short) and never return.  Nothing of ours executes, so
     this is a pure read-only test of the chain "group closes -> flag1 set ->
-    bx [0xFE00500C]":
+    bx [0xFE00500C]":"""  """
 
       * 1 long + 5 short (0x2005) -> the chain works end to end.
       * 1 long + 1 short (0x1001) -> flag1 was 0 when the group closed.
@@ -475,6 +479,9 @@ def main() -> int:
                     help="seconds between battery insertion and the first record")
     ap.add_argument("--manual", action="store_true",
                     help="wait for Enter, then transmit once")
+    ap.add_argument("--no-prompt", action="store_true",
+                    help="skip the interactive 'press Enter' prompts used by "
+                         "--cold and --stream (for GUI / scripted runs)")
     ap.add_argument("--cold", action="store_true",
                     help="power-up path: arm the carrier, wait for the camera to "
                          "power up, sleep --delay, then send the group once.  One "
