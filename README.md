@@ -1,4 +1,4 @@
-# a7c_fastboot
+# a7c\_fastboot
 
 面向 Sony ILCE-7C（A7C）的一套最小 fastboot 实现，包含设备侧固件源码、载荷注入链路与配套的主机端命令行工具。
 
@@ -61,16 +61,16 @@ a7c_fastboot/
 
 仓库里已经放好了可直接用的两件产物，手上没有 `arduino-cli` / `arm-none-eabi-gcc` 时不必自己编译：
 
-| 产物 | 路径 | 说明 |
-|---|---|---|
-| RP2040 桥接固件 | `rp2040\firmware\a7c_uart_boot.ino.uf2` | 定版固件，开漏（`-DOPEN_DRAIN`）波形；158208 B，SHA256 `9c53e736bae6f48db0ee6d48f8731f509f10cc9ad5812d67a5cc11d873be863e` |
-| fastboot 载荷（写入构建） | `out\payload_w.a3` | `build.ps1 -Write` 的产物，带 `flash` / `flash-part` 写命令，可直接注入 |
+| 产物                | 路径                                      | 说明                                                                                                           |
+| ----------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| RP2040 桥接固件       | `rp2040\firmware\a7c_uart_boot.ino.uf2` | 定版固件，开漏（`-DOPEN_DRAIN`）波形；158208 B，SHA256 `9c53e736bae6f48db0ee6d48f8731f509f10cc9ad5812d67a5cc11d873be863e` |
+| fastboot 载荷（写入构建） | `out\payload_w.a3`                      | `build.ps1 -Write` 的产物，带 `flash` / `flash-part` 写命令，可直接注入                                                    |
 
 - 烧桥接固件：按住 BOOTSEL 上电，把 `a7c_uart_boot.ino.uf2` 拖进出现的 `RPI-RP2` 盘即可（也可用 `make flash PORT=COM4`，见 [rp2040 §1.3](rp2040/README.md#13-构建与烧录)）。
 - 自己重新编译桥接固件时，必须带开漏宏才与定版一致：`make build DEFINES=-DOPEN_DRAIN`；不带宏编出的是推挽波形。
 - 载荷要重新编译见 [payload §2.1](payload/README.md#21-构建命令与产物)；产物会覆盖 `out\` 下的同名文件，请自行留档。
 
-## 简单使用说明（图形界面）
+## 简单使用说明（图形界面）（测试中）
 
 不想记命令就用图形界面，它只是 `a3push.py` / `a7c_fb.py` 的前端，命令语义仍以 [tools/README.md](tools/README.md) 为准。
 
@@ -78,7 +78,7 @@ a7c_fastboot/
 python tools\fastboot_gui.py        # 需要 pyusb + pyserial
 ```
 
-准备工作：相机 USB 用 Zadig 绑定 WinUSB/libusbK；桥接板按 [rp2040 §1.1](rp2040/README.md#11-硬件与接线) 接好并共地；只推送固件时才需要 `arduino-cli`。
+准备工作：rp2040桥接板接好线（此处不讨论接线方式）。
 
 1. **连接 RP2040**（「简单使用」页第 1 步）：插上桥接板 → 点「检测」自动找 COM 口并 ping。板子还没烧固件时，依次点「编译固件」「推送固件」（默认开漏构建）；已有 `rp2040\firmware\a7c_uart_boot.ino.uf2` 也可直接拖进 `RPI-RP2` 烧。
 2. **注入**（第 2 步）：镜像选 `out\payload_w.a3`，方式保持冷启动。相机断电、桥接板接好后点发送，按提示在等待窗口内装入电池，成功后相机以 `18d1:4ee0` 枚举。若相机照常开机而没有枚举，说明错过了上电窗口，断电重来即可（不会写入相机）。
@@ -119,16 +119,16 @@ cd rp2040\firmware; make setup; make build DEFINES=-DOPEN_DRAIN; make flash PORT
 
 ## 常见问题
 
-| 现象 | 处理 |
-|---|---|
-| `devices` 能列出，`open()` 报错 | 驱动未绑定到 WinUSB/libusbK，用 Zadig 重新绑定 |
-| `dump` 中途设备消失 | 加 `--resume --retries N` 续传，用 `armed` 判断是流被截断还是读超时（[tools §4.3](tools/README.md#43-分区导出与续传)） |
-| 注入后相机正常启动、没有枚举 | 波形错过了上电窗口，重试；先用 `--probe` 确认 ROM 当时在解析记录（[tools §3.3](tools/README.md#33-常用命令)） |
-| `--cold` 直接中止，提示基线为高 | 相机已上电或采样线被拉高；断电、断开测试板后重试 |
+| 现象                                              | 处理                                                                                                   |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `devices` 能列出，`open()` 报错                       | 驱动未绑定到 WinUSB/libusbK，用 Zadig 重新绑定                                                                   |
+| `dump` 中途设备消失                                   | 加 `--resume --retries N` 续传，用 `armed` 判断是流被截断还是读超时（[tools §4.3](tools/README.md#43-分区导出与续传)）         |
+| 注入后相机正常启动、没有枚举                                  | 波形错过了上电窗口，重试；先用 `--probe` 确认 ROM 当时在解析记录（[tools §3.3](tools/README.md#33-常用命令)）                      |
+| `--cold` 直接中止，提示基线为高                            | 相机已上电或采样线被拉高；断电、断开测试板后重试                                                                             |
 | `darwin` 返回 `FAIL no reply from darwin (table)` | 看 `dw_seq` 是否已打印：已打印说明载荷还活着，问题在桥接链路；链路静默时复位设备即可恢复（[tools §4.5](tools/README.md#45-oem-darwin-与长期存活)） |
-| `ModuleNotFoundError: No module named 'serial'` | `pip install pyserial` |
-| `-o` 指定的路径被拒绝 | 导出/读入文件必须落在仓库目录内（如 `out\`） |
-| 写命令被直接拒绝 | 当前镜像不是 `-Write` 构建（[payload §2.1](payload/README.md#21-构建命令与产物)） |
+| `ModuleNotFoundError: No module named 'serial'` | `pip install pyserial`                                                                               |
+| `-o` 指定的路径被拒绝                                   | 导出/读入文件必须落在仓库目录内（如 `out\`）                                                                           |
+| 写命令被直接拒绝                                        | 当前镜像不是 `-Write` 构建（[payload §2.1](payload/README.md#21-构建命令与产物)）                                     |
 
 ## 约定与限制
 
