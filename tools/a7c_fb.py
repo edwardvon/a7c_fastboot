@@ -61,21 +61,23 @@ dead session, sleeps `--retry-wait` and re-arms the same offset up to
 file instead of truncating it, so an interrupted run costs at most one piece.
 
 `flash <zone> -f <file>` is the M-7 verb: one `download:<hex len>`, the bytes,
-then `flash:<zone>`.  It only speaks to the zones the -Write image carries in
-payload/src/fastboot.c's whitelist (`nflasha16_s0` = LBA 2105344, one 512-byte sector),
-and it only reads the payload from under the payload directory.  The image
-writes that sector, reads it back through CMD17 and compares -- so OKAY means
-the card returned exactly the bytes that were sent, and FAIL carries
-`w_n/w_err/v_bad/err` INFO lines that say which half broke.
+then `flash:<zone>`.  The -Write image resolves `nflasha<N>` (`nflasha16_s0` =
+its first 512-byte sector) against the live SDM2 table; slots 1 and 5 and the
+table area are *allowed* (a brick rescue may need them), the host only prints a
+warning for nflasha1/nflasha5.  The image writes the sector, reads it back
+through CMD17 and compares -- so OKAY means the card returned exactly the bytes
+that were sent, and FAIL carries `w_n/w_err/v_bad/err` INFO lines that say
+which half broke.
 
 `flash-part <zone> -f <file>` is the M-8 verb and does the same for a whole
 zone, one 16 KiB piece at a time: `download:<hex len>` then
-`flash:<zone>@<hex off>`.  Pieces are ordered, so a failure leaves a prefix
-written and the rest untouched -- the file on the host stays the authoritative
-copy, and `dump` can prove the two agree afterwards.  The host refuses a size
-that is not a whole number of sectors or does not fit the zone (listed in
-ZONE_BYTES, which mirrors write_zones[] in payload/src/fastboot.c) before it opens the
-camera at all.
+`flash:<zone>@<hex off>`.  Pieces are read from the file as they are sent, so a
+multi-hundred-MiB partition never has to fit in memory.  Pieces are ordered, so
+a failure leaves a prefix written and the rest untouched -- the file on the host
+stays the authoritative copy, and `dump` can prove the two agree afterwards.
+The host refuses a zone name that is not `nflasha<N>` (optionally `_s0`) and,
+when `--size` is given, a length that is not a whole number of sectors or is
+larger than that size.
 
 `selftest` needs no camera: it drives the framing helpers with a fake endpoint
 pair and checks the 16 KiB chunk boundaries, the unarmed FAIL, the truncation
@@ -93,6 +95,7 @@ import collections
 import contextlib
 import io
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -633,20 +636,43 @@ def stream_slices(name, off, length, path, piece=UPLOAD_READ, timeout=30000,
     return 0
 
 
-def flash_zone(dev, zone, path, timeout=30000):
+# A write target is a real partition slot; the payload resolves it against the
+# live SDM2 table.  `nflasha<N>_s0` is the first sector only (M-7).
+# Slots 1 (System Group/Updater) and 5 (Warm Boot) are *risky*, not forbidden:
+# a brick rescue sometimes has to rewrite them, so we only warn here and let
+# the operator decide (the GUI asks for a typed confirmation).
+ZONE_NAME = re.compile(r'^nflasha(\d+)(_s0)?$')
+RISKY_SLOTS = (1, 5)
+
+
+def check_zone_name(zone):
+    m = ZONE_NAME.match(zone)
+    if not m or int(m.group(1)) == 0:
+        raise SystemExit('%s: not a partition name (use nflasha<N>[_s0])'
+                         % zone)
+    if int(m.group(1)) in RISKY_SLOTS:
+        print('WARNING: %s is a high-risk target; a failed write can cost the '
+              'device its own recovery path (nflasha1 System Group, '
+              'nflasha5 Warm Boot)' % zone, file=sys.stderr)
+
+
+def flash_zone(dev, zone, path, timeout=30000, limit=None):
     """Stage one file, then `flash:<zone>`; 0 = both answered OKAY.
 
     The file must be whole sectors and no larger than the payload's download
-    buffer; the zone must be the one name the injected image carries.  Every
-    check the host can make happens here, because the device can only refuse
-    what it is told -- and refusing after the buffer was staged still costs
-    nothing, since nothing is programmed until `flash:` runs.
+    buffer (and no larger than `limit`, the zone size, when the caller knows
+    it).  Every check the host can make happens here, because the device can
+    only refuse what it is told -- and refusing after the buffer was staged
+    still costs nothing, since nothing is programmed until `flash:` runs.
     """
+    check_zone_name(zone)
     src = check_input_path(path)
-    data = src.read_bytes()
-    if not data or len(data) % SECTOR or len(data) > DOWNLOAD_MAX:
+    cap = DOWNLOAD_MAX if limit is None else min(DOWNLOAD_MAX, limit)
+    size = src.stat().st_size
+    if not size or size % SECTOR or size > cap:
         raise SystemExit('%s: %d bytes, want 512..%d in 512-byte steps'
-                         % (src, len(data), DOWNLOAD_MAX))
+                         % (src, size, cap))
+    data = src.read_bytes()
 
     status, msg = dev.download(data)
     if status != 'OKAY':
@@ -664,58 +690,55 @@ def flash_zone(dev, zone, path, timeout=30000):
     return 0
 
 
-# Zone name -> bytes, mirroring write_zones[] in payload/src/fastboot.c.  Keeping the
-# two lists in step is what turns "the device refused" into "the host never
-# asked": a size that cannot fit is rejected before the camera is opened.
-ZONE_BYTES = {
-    'nflasha16_s0': SECTOR,     # M-7: one sector at LBA 2105344
-    'nflasha23': 2 << 20,       # M-8: 4096 sectors at LBA 2637824
-    'nflasha10': 12 << 20,      # M-9: 0x6000 sectors at LBA 0x56000
-}
-
-
-def flash_part(dev, zone, path, timeout=30000, chunk=DOWNLOAD_MAX):
+def flash_part(dev, zone, path, timeout=30000, chunk=DOWNLOAD_MAX, limit=None):
     """Write a whole zone back in pieces of at most `chunk` bytes (M-8).
 
     `flash:<zone>@<hex off>` exists for ranges larger than the payload's 16 KiB
     buffer: each piece gets its own `download:` and is committed at its offset
     inside the zone, where the image writes it, reads it back through CMD17 and
-    compares before answering OKAY.  Pieces run in order, so a failure leaves a
-    prefix written and the rest untouched -- and the host file is still the
-    authoritative copy, because nothing here deletes it.
+    compares before answering OKAY.  Pieces are read from the file as they are
+    sent, so a multi-hundred-MiB partition never has to fit in memory.  They run
+    in order, so a failure leaves a prefix written and the rest untouched -- and
+    the host file is still the authoritative copy, because nothing here deletes
+    it.
     """
-    if zone not in ZONE_BYTES:
-        raise SystemExit('%s: not a zone this tool knows (%s) -- add it to '
-                         'ZONE_BYTES and payload/src/fastboot.c together'
-                         % (zone, ', '.join(sorted(ZONE_BYTES))))
+    check_zone_name(zone)
     src = check_input_path(path)
-    data = src.read_bytes()
-    size = ZONE_BYTES[zone]
-    if not data or len(data) % SECTOR or len(data) > size:
-        raise SystemExit('%s: %d bytes, want 512..%d in 512-byte steps'
-                         % (src, len(data), size))
+    size = src.stat().st_size
+    if not size or size % SECTOR:
+        raise SystemExit('%s: %d bytes, want whole 512-byte sectors'
+                         % (src, size))
+    if limit is not None and size > limit:
+        raise SystemExit('%s: %d bytes, larger than the zone (%d)'
+                         % (src, size, limit))
 
-    total = (len(data) + chunk - 1) // chunk
+    total = (size + chunk - 1) // chunk
     print('zone %s: %d bytes in %d piece%s of at most %d B'
-          % (zone, len(data), total, '' if total == 1 else 's', chunk))
+          % (zone, size, total, '' if total == 1 else 's', chunk))
 
-    for i in range(total):
-        off = i * chunk
-        piece = data[off:off + chunk]
-        status, msg = dev.download(piece)
-        if status != 'OKAY':
-            say('%-4s %s' % (status, msg))
-            print('piece %d/%d at +0x%06x refused -> nothing written at or '
-                  'past 0x%06x' % (i + 1, total, off, off))
-            return 1
-        if not run(dev, 'flash:%s@%x' % (zone, off)):
-            print('piece %d/%d at +0x%06x failed -> stopped; the host file is '
-                  'still the authoritative copy' % (i + 1, total, off))
-            return 1
-        print('piece %d/%d +0x%06x %6d B OK' % (i + 1, total, off, len(piece)))
+    with open(src, 'rb') as fh:
+        for i in range(total):
+            off = i * chunk
+            piece = fh.read(chunk)
+            if not piece:
+                print('piece %d/%d at +0x%06x: file ended early (truncated '
+                      'while writing?)' % (i + 1, total, off))
+                return 1
+            status, msg = dev.download(piece)
+            if status != 'OKAY':
+                say('%-4s %s' % (status, msg))
+                print('piece %d/%d at +0x%06x refused -> nothing written at or '
+                      'past 0x%06x' % (i + 1, total, off, off))
+                return 1
+            if not run(dev, 'flash:%s@%x' % (zone, off)):
+                print('piece %d/%d at +0x%06x failed -> stopped; the host file '
+                      'is still the authoritative copy' % (i + 1, total, off))
+                return 1
+            print('piece %d/%d +0x%06x %6d B OK'
+                  % (i + 1, total, off, len(piece)))
 
     print('OKAY %d bytes -> zone %s (%d piece%s)'
-          % (len(data), zone, total, '' if total == 1 else 's'))
+          % (size, zone, total, '' if total == 1 else 's'))
     return 0
 
 
@@ -980,20 +1003,32 @@ def selftest():
               and bytes(fake.downloaded) == payload[2 * DOWNLOAD_MAX:],
               'code=%s cmds=%r' % (code, fake.commands))
 
-        # 14. a size the zone cannot hold, and a zone the tool does not know,
-        #     are both refused before the camera is opened
-        for zone, size in (('nflasha99', SECTOR), ('nflasha16_s0', 2 * SECTOR)):
+        # 14. an invalid slot name and a file larger than the zone are both
+        #     refused before any command reaches the device; the risky slot
+        #     nflasha1 is accepted (the host only warns)
+        for zone, size, limit in (('nflasha0', SECTOR, None),
+                                  ('nflasha16_s0', 2 * SECTOR, SECTOR)):
             out.write_bytes(b'\x00' * size)
             fake = FakePayload()
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
-                    flash_part(_FakeDev(fake), zone, out)
+                    flash_part(_FakeDev(fake), zone, out, limit=limit)
                 refused = False
             except SystemExit:
                 refused = True
             check('flash-part refuses %s (%d B) on the host'
                   % (zone, size), refused and not fake.commands,
                   'refused=%s cmds=%r' % (refused, fake.commands))
+
+        out.write_bytes(b'\x00' * SECTOR)
+        fake = FakePayload()
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = flash_part(_FakeDev(fake), 'nflasha1', out)
+        check('flash-part allows high-risk nflasha1 (host only warns)',
+              code == 0
+              and fake.commands[-1].startswith('flash:nflasha1'),
+              'code=%s cmds=%r' % (code, fake.commands))
     finally:
         if out.exists():
             out.unlink()
@@ -1124,19 +1159,25 @@ def main():
     p_upload.add_argument('outfile')
     p_flash = sub.add_parser(
         'flash', help='download one file, then `flash:<zone>` (only the -Write '
-                      'test image carries a zone; every other image refuses)')
-    p_flash.add_argument('zone', help='whitelisted zone name, e.g. nflasha16_s0')
+                      'test image accepts it; nflasha1/nflasha5 only warn)')
+    p_flash.add_argument('zone', help='partition name, e.g. nflasha16_s0')
     p_flash.add_argument('-f', '--file', required=True,
                          help='source file under %s, whole sectors, <= 16 KiB'
                               % ROOT)
+    p_flash.add_argument('--size', type=lambda s: int(s, 0), default=None,
+                         help='zone size in bytes from the partition table; '
+                              'the file must not exceed it')
     p_flashpart = sub.add_parser(
         'flash-part', help='write a whole zone back in 16 KiB pieces '
                            '(`flash:<zone>@<off>`; only the -Write test image '
-                           'carries zones)')
-    p_flashpart.add_argument('zone', help='whitelisted zone name, e.g. nflasha23')
+                           'accepts it)')
+    p_flashpart.add_argument('zone', help='partition name, e.g. nflasha10')
     p_flashpart.add_argument('-f', '--file', required=True,
                              help='source file under %s, whole sectors, no '
                                   'larger than the zone' % ROOT)
+    p_flashpart.add_argument('--size', type=lambda s: int(s, 0), default=None,
+                             help='zone size in bytes from the partition table; '
+                                  'the file must not exceed it')
     sub.add_parser('armed', help='where did the last upload stop? (oem armed)')
     sub.add_parser('reboot', help='send `reboot`: OKAY, then the payload drops '
                                   'D+ (no reset) and parks; reports what follows')
@@ -1205,9 +1246,11 @@ def main():
     dev = Device(timeout)
     try:
         if args.verb == 'flash':
-            return flash_zone(dev, args.zone, args.file, timeout)
+            return flash_zone(dev, args.zone, args.file, timeout,
+                              limit=args.size)
         if args.verb == 'flash-part':
-            return flash_part(dev, args.zone, args.file, timeout)
+            return flash_part(dev, args.zone, args.file, timeout,
+                              limit=args.size)
         if args.verb == 'dump':
             out = args.output or (ROOT / 'out' / ('%s.bin' % args.name))
             if args.length is None:
