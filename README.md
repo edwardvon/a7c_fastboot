@@ -55,7 +55,7 @@ a7c_fastboot/
   ```powershell
   pip install pyusb
   ```
-- 设备在系统里需绑定 WinUSB 或 libusbK（可用 Zadig 完成）
+- 设备枚举成功好需要安装ADB驱动
 
 ## 预编译产物（可跳过构建）
 
@@ -104,7 +104,7 @@ python tools\a7c_fb.py info                       # tools §4.2
 python tools\a7c_fb.py partition                  # 读实时分区表
 ```
 
-前提：桥接板已按 [rp2040 §1.1](rp2040/README.md#11-硬件与接线) 接线，相机 USB 已绑定 WinUSB/libusbK（见"环境要求"）。注入后相机若照常开机而没有以 `18d1:4ee0` 枚举，说明错过了上电窗口，断电重试即可。
+前提：桥接板已按 [rp2040 §1.1](rp2040/README.md#11-硬件与接线) 接线（见"环境要求"）。注入后相机若照常开机而没有以 `18d1:4ee0` 枚举，说明错过了上电窗口，断电重试即可。
 
 需要自己编译时：
 
@@ -119,21 +119,16 @@ cd rp2040\firmware; make setup; make build DEFINES=-DOPEN_DRAIN; make flash PORT
 
 ## 常见问题
 
-| 现象                                              | 处理                                                                                                   |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `devices` 能列出，`open()` 报错                       | 驱动未绑定到 WinUSB/libusbK，用 Zadig 重新绑定                                                                   |
-| `dump` 中途设备消失                                   | 加 `--resume --retries N` 续传，用 `armed` 判断是流被截断还是读超时（[tools §4.3](tools/README.md#43-分区导出与续传)）         |
-| 注入后相机正常启动、没有枚举                                  | 波形错过了上电窗口，重试；先用 `--probe` 确认 ROM 当时在解析记录（[tools §3.3](tools/README.md#33-常用命令)）                      |
-| `--cold` 直接中止，提示基线为高                            | 相机已上电或采样线被拉高；断电、断开测试板后重试                                                                             |
-| `darwin` 返回 `FAIL no reply from darwin (table)` | 看 `dw_seq` 是否已打印：已打印说明载荷还活着，问题在桥接链路；链路静默时复位设备即可恢复（[tools §4.5](tools/README.md#45-oem-darwin-与长期存活)） |
-| `ModuleNotFoundError: No module named 'serial'` | `pip install pyserial`                                                                               |
-| `-o` 指定的路径被拒绝                                   | 导出/读入文件必须落在仓库目录内（如 `out\`）                                                                           |
-| 写命令被直接拒绝                                        | 当前镜像不是 `-Write` 构建（[payload §2.1](payload/README.md#21-构建命令与产物)）                                     |
+| 现象                                              | 处理                                                                              |
+| ----------------------------------------------- | ------------------------------------------------------------------------------- |
+| 注入后相机正常启动、没有枚举                                  | 波形错过了上电窗口，重试；先用 `--probe` 确认 ROM 当时在解析记录（[tools §3.3](tools/README.md#33-常用命令)） |
+| `--cold` 直接中止，提示基线为高                            | 相机已上电或采样线被拉高；断电、断开测试板后重试                                                        |
+| `ModuleNotFoundError: No module named 'serial'` | `pip install pyserial`                                                          |
+| `-o` 指定的路径被拒绝                                   | 导出/读入文件必须落在仓库目录内（如 `out\`）                                                      |
 
 ## 约定与限制
 
-- 只针对 ILCE-7C（`18d1:4ee0`）：其他机型的分区表、寄存器与引脚时序参数都不同，不能直接套用。
-- 写命令只存在于 `-Write` 测试构建（[payload §2.1](payload/README.md#21-构建命令与产物)），常规构建一律拒绝。
+- 只针对 ILCE-7C：其他机型尚未测试，不能直接套用。
 - 导出/读入的文件必须落在仓库目录内（如 `out\`），`-o`/`-f` 传仓库外的路径会被拒绝。
 - `--slice` 上限、断线重试与续传行为见 [tools §4.3](tools/README.md#43-分区导出与续传)；导出后请自行校验（如 `Get-FileHash`），不要只看命令是否返回 `OKAY`。
 
@@ -156,8 +151,6 @@ cd rp2040\firmware; make setup; make build DEFINES=-DOPEN_DRAIN; make flash PORT
 - 感谢 **sony-a6700-powerful** 项目公开的思路与实现，为本项目提供了有价值的参考。
   - <https://github.com/xyzhangxin/sony-a6700-powerful>
 - 感谢 Sony 相机研究社区长期公开分享的分析资料、工具与讨论，本项目的很多思路都来自这些公开资料的启发。
-- 感谢 Python 生态中的 `pyusb`、`libusb`，以及 Zadig 等驱动工具的作者与维护者，本项目的主机端交互与设备驱动绑定直接受益于它们。
-- 感谢 `arm-none-eabi-gcc` / GNU 工具链的维护者，以及所有把裸机开发经验写成公开文档的人。
 - 感谢在讨论区、issue 与邮件中提供过线索、复现与纠错的朋友。
 
 ## 范围说明
