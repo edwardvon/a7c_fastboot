@@ -1,8 +1,11 @@
 ﻿# 构建 RP2040 桥接固件（Windows / PowerShell 5+，不依赖 make）。
 #
-#   .\build.ps1                         普通固件（推挽 carrier）
-#   .\build.ps1 -Onboard                无主机自动注入（开漏 + 内嵌载荷）
+#   .\build.ps1                         host 版（开漏 carrier），产物 a7c_uart_boot_host.uf2
+#   .\build.ps1 -Onboard                无主机自动注入（开漏 + 内嵌载荷），产物 a7c_uart_boot_onboard.uf2
 #   .\build.ps1 -Onboard -Port COM4     编译后直接烧写
+#
+# carrier 必须是开漏：推挽时相机没法把数据线拉低，自动注入的触发条件
+# 永远不会出现。要推挽波形请走 make（DEFINES 为空）。
 #
 # arduino-cli 1.x 要求 sketch 目录名与主 .ino 同名，源码又在 firmware\ 里，
 # 所以先把构建输入暂存到 build_sketch\a7c_uart_boot\，再从那里编译。
@@ -41,10 +44,17 @@ if ($Onboard) {
   Remove-Item (Join-Path $Stage 'onboard_blob.h') -ErrorAction SilentlyContinue
 }
 
-if ($Onboard) { $flags = '-DOPEN_DRAIN -DONBOARD' } else { $flags = '' }
+if ($Onboard) { $flags = '-DOPEN_DRAIN -DONBOARD' } else { $flags = '-DOPEN_DRAIN' }
 arduino-cli compile --fqbn $Fqbn --build-path $Build `
   --build-property "compiler.cpp.extra_flags=$flags" $Stage
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# 两个版本都叫 a7c_uart_boot.ino.uf2，容易混；按版本再存一份区分好的名字
+$variant = 'host'
+if ($Onboard) { $variant = 'onboard' }
+$uf2 = Join-Path $Build "${Name}_$variant.uf2"
+Copy-Item (Join-Path $Build "$Name.ino.uf2") $uf2 -Force
+Write-Host "[build] $variant 版固件: $uf2"
 
 if ($Port) {
   arduino-cli upload --fqbn $Fqbn --port $Port --input-dir $Build $Stage

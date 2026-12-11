@@ -15,7 +15,7 @@ a7c_fastboot/
 ├─ rp2040/                注入链路（RP2040 侧）
 │  ├─ README.md           接线、构建、烧录、自检
 │  └─ firmware/           UART 桥接固件：.ino / .pio / .pio.h / Makefile
-│     └─ a7c_uart_boot.ino.uf2   预编译定版固件（开漏），可直接烧写
+│     └─ a7c_uart_boot_host.uf2   预编译定版固件（开漏），可直接烧写
 ├─ payload/               fastboot 载荷（设备侧）
 │  ├─ README.md           构建、镜像格式、源码地图
 │  ├─ build.ps1           构建脚本
@@ -27,7 +27,7 @@ a7c_fastboot/
 └─ out/                   构建产物与导出数据（git 忽略；已含预编译 payload_w.a3）
 ```
 
-仓库内**已带现成产物**，不想装工具链也能直接跑通注入：桥接固件是 `rp2040\firmware\a7c_uart_boot.ino.uf2`，载荷是 `out\payload_w.a3`（详见下文「预编译产物」）。
+仓库内**已带现成产物**，不想装工具链也能直接跑通注入：桥接固件是 `rp2040\firmware\a7c_uart_boot_host.uf2`，载荷是 `out\payload_w.a3`（详见下文「预编译产物」）。
 
 - [rp2040/README.md](rp2040/README.md)：桥接板接线（1.1）、固件构成（1.2）、构建烧录（1.3）、固件自检（1.4）
 - [payload/README.md](payload/README.md)：构建命令与产物（2.1）、镜像格式（2.2）、源码地图（2.3）
@@ -42,7 +42,7 @@ a7c_fastboot/
 
 ### 载荷注入
 
-- 一块 RP2040 桥接板，按 [§1.1](rp2040/README.md#11-硬件与接线) 接线
+- 一块 RP2040 桥接板，按 [§1.1](rp2040/README.md#1-硬件与接线) 接线
 - `make` + `arduino-cli`（仅烧写桥接固件时需要）
 - `pyserial`（`a3push.py` 与 `host_control.py` 都依赖它，只打印计划时也需要）
   ```powershell
@@ -63,11 +63,12 @@ a7c_fastboot/
 
 | 产物 | 路径 | 说明 |
 |---|---|---|
-| RP2040 桥接固件 | `rp2040\firmware\a7c_uart_boot.ino.uf2` | 定版固件，开漏（`-DOPEN_DRAIN`）波形；158208 B，SHA256 `9c53e736bae6f48db0ee6d48f8731f509f10cc9ad5812d67a5cc11d873be863e` |
+| RP2040 桥接固件 | `rp2040\firmware\a7c_uart_boot_host.uf2` | 定版固件，开漏（`-DOPEN_DRAIN`）波形；158208 B，SHA256 `9c53e736bae6f48db0ee6d48f8731f509f10cc9ad5812d67a5cc11d873be863e` |
 | fastboot 载荷（写入构建） | `out\payload_w.a3` | `build.ps1 -Write` 的产物，带 `flash` / `flash-part` 写命令，可直接注入 |
 
-- 烧桥接固件：按住 BOOTSEL 上电，把 `a7c_uart_boot.ino.uf2` 拖进出现的 `RPI-RP2` 盘即可（也可用 `make flash PORT=COM4`，见 [rp2040 §1.3](rp2040/README.md#13-构建与烧录)）。
-- 自己重新编译桥接固件时，必须带开漏宏才与定版一致：`make build DEFINES=-DOPEN_DRAIN`；不带宏编出的是推挽波形。
+- 烧桥接固件：按住 BOOTSEL 上电，把 `a7c_uart_boot_host.uf2` 拖进出现的 `RPI-RP2` 盘即可（也可用 `make flash PORT=COM4`，见 [rp2040 §1.3](rp2040/README.md#3-构建与烧录)）。
+- 自己重新编译桥接固件时，`.\build.ps1` 已固定开漏（与定版一致）；走 `make` 则要显式 `make build DEFINES=-DOPEN_DRAIN`，不带宏编出的是推挽波形，注入用不了。
+- 无主机自动注入的 onboard 版需要自己编，产物名与 host 版区分开，见 [rp2040 §3.3](rp2040/README.md#33-构建-onboard-版)。
 - 载荷要重新编译见 [payload §2.1](payload/README.md#21-构建命令与产物)；产物会覆盖 `out\` 下的同名文件，请自行留档。
 
 ## 简单使用说明（图形界面）
@@ -78,9 +79,9 @@ a7c_fastboot/
 python tools\fastboot_gui.py        # 需要 pyusb + pyserial
 ```
 
-准备工作：相机 USB 用 Zadig 绑定 WinUSB/libusbK；桥接板按 [rp2040 §1.1](rp2040/README.md#11-硬件与接线) 接好并共地；只推送固件时才需要 `arduino-cli`。
+准备工作：相机 USB 用 Zadig 绑定 WinUSB/libusbK；桥接板按 [rp2040 §1.1](rp2040/README.md#1-硬件与接线) 接好并共地；只推送固件时才需要 `arduino-cli`。
 
-1. **连接 RP2040**（「简单使用」页第 1 步）：插上桥接板 → 点「检测」自动找 COM 口并 ping。板子还没烧固件时，依次点「编译固件」「推送固件」（默认开漏构建）；已有 `rp2040\firmware\a7c_uart_boot.ino.uf2` 也可直接拖进 `RPI-RP2` 烧。
+1. **连接 RP2040**（「简单使用」页第 1 步）：插上桥接板 → 点「检测」自动找 COM 口并 ping。板子还没烧固件时，依次点「编译固件」「推送固件」（默认开漏构建）；已有 `rp2040\firmware\a7c_uart_boot_host.uf2` 也可直接拖进 `RPI-RP2` 烧。
 2. **注入**（第 2 步）：镜像选 `out\payload_w.a3`，方式保持冷启动。相机断电、桥接板接好后点发送，按提示在等待窗口内装入电池，成功后相机以 `18d1:4ee0` 枚举。若相机照常开机而没有枚举，说明错过了上电窗口，断电重来即可（不会写入相机）。
 3. **fastboot**（第 3 步）：枚举后自动执行 `darwin` 并读分区表。「读取」页选分区导出备份；「写入」页用 `flash-part` 原样写回；「批量恢复」页可一次选多个 `.bin` 逐一回写。备份/恢复的分区下拉默认是空的，先点「刷新分区表」才有候选。
 4. 写入 `nflasha1`／`nflasha5` 或覆盖分区表区（LBA 0..127）时，界面会弹出风险说明并要求手打分区名确认——这些区域写着 fastboot 自己的定位信息，写坏后可能连恢复工具都用不了。**动手前先完整备份，并留存 SHA-256。**
@@ -93,7 +94,7 @@ python tools\fastboot_gui.py        # 需要 pyusb + pyserial
 
 ```powershell
 # 1. 烧写桥接固件（仅首次）：按住 BOOTSEL 上电，把
-#    rp2040\firmware\a7c_uart_boot.ino.uf2 拖进出现的 RPI-RP2 盘
+#    rp2040\firmware\a7c_uart_boot_host.uf2 拖进出现的 RPI-RP2 盘
 #    （有 arduino-cli 时也可 make flash PORT=COM4，见 rp2040 §1.3）
 
 # 2. 注入预编译载荷：相机断电、桥接板接好后执行，在等待窗口内装入电池
@@ -104,13 +105,13 @@ python tools\a7c_fb.py info                       # tools §4.2
 python tools\a7c_fb.py partition                  # 读实时分区表
 ```
 
-前提：桥接板已按 [rp2040 §1.1](rp2040/README.md#11-硬件与接线) 接线，相机 USB 已绑定 WinUSB/libusbK（见"环境要求"）。注入后相机若照常开机而没有以 `18d1:4ee0` 枚举，说明错过了上电窗口，断电重试即可。
+前提：桥接板已按 [rp2040 §1.1](rp2040/README.md#1-硬件与接线) 接线，相机 USB 已绑定 WinUSB/libusbK（见"环境要求"）。注入后相机若照常开机而没有以 `18d1:4ee0` 枚举，说明错过了上电窗口，断电重试即可。
 
 需要自己编译时：
 
 ```powershell
-# 桥接固件：必须带开漏宏，才与仓库里的定版 uf2 一致
-cd rp2040\firmware; make setup; make build DEFINES=-DOPEN_DRAIN; make flash PORT=COM4; cd ..\..
+# 桥接固件：固定开漏构建，产物 build\a7c_uart_boot_host.uf2
+cd rp2040\firmware; .\build.ps1 -Port COM4; cd ..\..
 
 # 载荷：默认出 out\payload.a3；加 -Write 出带写命令的 out\payload_w.a3
 .\payload\build.ps1
@@ -162,4 +163,4 @@ cd rp2040\firmware; make setup; make build DEFINES=-DOPEN_DRAIN; make flash PORT
 
 ## 范围说明
 
-本仓库覆盖设备侧 fastboot 服务、主机端交互工具、载荷注入脚本与 RP2040 桥接固件源码。注入需要自备 RP2040 板并按 [rp2040 §1.1](rp2040/README.md#11-硬件与接线) 接线；桥接板的选型、焊接与供电不在本文档范围内。
+本仓库覆盖设备侧 fastboot 服务、主机端交互工具、载荷注入脚本与 RP2040 桥接固件源码。注入需要自备 RP2040 板并按 [rp2040 §1.1](rp2040/README.md#1-硬件与接线) 接线；桥接板的选型、焊接与供电不在本文档范围内。

@@ -37,6 +37,7 @@ stage: a7c_serialboot.pio.h ws2812.pio.h
 build: stage
 	$(ARDUINO_CLI) compile --fqbn $(FQBN) --build-path $(BUILD_DIR) \
 		--build-property "compiler.cpp.extra_flags=$(DEFINES)" $(STAGE_DIR)
+	cp -f $(BUILD_DIR)/$(SKETCH_NAME).ino.uf2 $(BUILD_DIR)/$(SKETCH_NAME)_host.uf2
 
 flash: build
 	$(ARDUINO_CLI) upload --fqbn $(FQBN) --port $(PORT) --input-dir $(BUILD_DIR) $(STAGE_DIR)
@@ -53,6 +54,7 @@ stage-onboard: stage onboard_blob.h
 onboard: stage-onboard
 	$(ARDUINO_CLI) compile --fqbn $(FQBN) --build-path $(ONBOARD_BUILD_DIR) \
 		--build-property "compiler.cpp.extra_flags=$(ONBOARD_DEFINES)" $(STAGE_DIR)
+	cp -f $(ONBOARD_BUILD_DIR)/$(SKETCH_NAME).ino.uf2 $(ONBOARD_BUILD_DIR)/$(SKETCH_NAME)_onboard.uf2
 
 flash-onboard: onboard
 	$(ARDUINO_CLI) upload --fqbn $(FQBN) --port $(PORT) --input-dir $(ONBOARD_BUILD_DIR) $(STAGE_DIR)
