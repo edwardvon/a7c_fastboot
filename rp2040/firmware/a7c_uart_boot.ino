@@ -496,9 +496,9 @@ static void mode_set(uint8_t m, uint32_t baud) {
 enum {
   LED_MODE_OFF,
   LED_MODE_WAIT,   /* blue 1 Hz: not armed yet, needs a low baseline */
-  LED_MODE_ARMED,  /* green 4 Hz: armed, waiting for the camera to power up */
-  LED_MODE_RUN,    /* green solid: settling, sending records, tail */
-  LED_MODE_DONE,   /* 3 green flashes, then dark */
+  LED_MODE_ARMED,  /* green 1 Hz: armed, waiting for the line to go high */
+  LED_MODE_RUN,    /* green 4 Hz: settling, sending records, tail */
+  LED_MODE_DONE,   /* green solid: records pushed, carrier released */
   LED_MODE_HOST,   /* purple: a host command took the line back */
   LED_MODE_ERROR,  /* red: internal error */
 };
@@ -506,7 +506,6 @@ enum {
 static int      led_sm = -1;
 static uint8_t  led_mode;
 static uint32_t led_mark_ms;
-static uint8_t  led_step;
 /* sentinel that matches no real colour, so the first frame is always pushed */
 static uint32_t led_value = 0xFFFFFFFFu;
 
@@ -530,7 +529,6 @@ static void led_mode_set(uint8_t m) {
   }
   led_mode    = m;
   led_mark_ms = millis();
-  led_step    = 0;
 }
 
 static void led_init(void) {
@@ -550,22 +548,13 @@ static void led_poll(void) {
     led_show((age % 1000u) < 400u ? led_grb(0, 0, LED_DIM) : 0);
     break;
   case LED_MODE_ARMED:
-    led_show((age % 250u) < 125u ? green : 0);
+    led_show((age % 1000u) < 400u ? green : 0);
     break;
   case LED_MODE_RUN:
-    led_show(green);
+    led_show((age % 250u) < 125u ? green : 0);
     break;
   case LED_MODE_DONE:
-    if (led_step < 6u) {
-      led_show((led_step & 1u) ? 0 : green);
-      if (age >= 150u) {
-        led_mark_ms = now;
-        led_step++;
-      }
-    } else {
-      led_mode = LED_MODE_OFF;
-      led_show(0);
-    }
+    led_show(green);
     break;
   case LED_MODE_HOST:
     led_show(led_grb(LED_DIM >> 1, 0, LED_DIM));
