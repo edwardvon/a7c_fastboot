@@ -15,7 +15,7 @@
 | onboard | RP2040 自己（内嵌载荷）                | `rp2040\prebuilt\a7c_uart_boot_onboard.uf2`（仓库已预编译） | rp2040启动自动等待电平、完成注入。 |
 | 转发      | PC 经 USB 串口把记录交给 RP2040，由它发往相机 | `rp2040\prebuilt\a7c_uart_boot_host.uf2`（仓库已预编译）    | 适合开发测试。              |
 
-两种方式都要求桥接板按 [rp2040 §1. 硬件与接线](rp2040/README.md#1-硬件与接线) 接到相机的 USB-C 口。注入成功后相机以 `18d1:4ee0` 枚举，此时时时把相机 USB 改接电脑时时（测试板只取了 D−，不能再用它做 fastboot），然后用 [tools §4](tools/README.md#4-fastboot-主机工具) 中的命令操作。
+两种方式都要求桥接板按 [rp2040 §1. 硬件与接线](rp2040/README.md#1-硬件与接线) 接到相机的 USB-C 口。注入成功后相机以 `18d1:4ee0` 枚举，此时把相机 USB 改接电脑（测试板只取了 D−，不能再用它做 fastboot），然后用 [tools §4](tools/README.md#4-fastboot-主机工具) 中的命令操作。
 
 ## 方式一：onboard（RP2040 自动注入）
 
