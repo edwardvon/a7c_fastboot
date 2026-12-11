@@ -5,3 +5,8 @@ __pycache__/
 out/nflasha*.bin
 out/*_before.bin
 out/*_after.bin
+
+# RP2040 固件构建产物
+rp2040/firmware/build/
+rp2040/firmware/build_onboard/
+rp2040/firmware/build_sketch/

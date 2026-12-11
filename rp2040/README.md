@@ -22,7 +22,9 @@
 | `firmware/a7c_uart_boot.ino`             | Arduino 固件：3 字节命令帧、carrier 波形、BLOB 发送、`CMD_TIMING` 运行时调波形            |
 | `firmware/a7c_uart_boot.ino.uf2`         | **预编译定版固件**（开漏 `-DOPEN_DRAIN`）：可直接拖进 `RPI-RP2` 烧写，不必装工具链       |
 | `firmware/a7c_serialboot.pio` / `.pio.h` | PIO 程序与生成的 C 头文件（拼帧时序）                                               |
-| `firmware/Makefile`                      | 用 `arduino-cli` 构建/烧写（默认 FQBN `rp2040:rp2040:waveshare_rp2040_zero`） |
+| `firmware/onboard_blob.h`                | `tools/gen_onboard_blob.py` 生成的记录流，只有 `-DONBOARD` 构建会包含                |
+| `firmware/build.ps1`                     | Windows 构建/烧写脚本（无需 `make`）：暂存 sketch 后调 `arduino-cli`                  |
+| `firmware/Makefile`                      | 同一套流程的 `make` 版本（默认 FQBN `rp2040:rp2040:waveshare_rp2040_zero`）      |
 
 ## 1.3 构建与烧录
 
@@ -30,12 +32,15 @@
 
 ```powershell
 cd rp2040\firmware
-make setup                 # 安装 arduino-cli 的 rp2040 核心（仅首次）
-make build DEFINES=-DOPEN_DRAIN   # 与预编译定版一致；不带 DEFINES 编出的是推挽波形
-make flash PORT=COM4       # 烧写到桥接板
+arduino-cli core install rp2040:rp2040 --additional-urls https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json   # 仅首次
+.\build.ps1                        # 普通固件（推挽 carrier）
+.\build.ps1 -Port COM4             # 编译并烧写
+.\build.ps1 -Onboard -Port COM4    # onboard 版：无主机自动注入，见 1.5
 ```
 
-- 依赖 `make` + `arduino-cli`；默认板型 `waveshare_rp2040_zero`，换板子改 `Makefile` 里的 `FQBN`。
+- 只需要 `arduino-cli`（1.x）+ PowerShell；有 `make` 的机器也可以用 `make build` / `make flash PORT=COM4`，目标完全等价。
+- `arduino-cli` 1.x 要求 sketch 目录名与主 `.ino` 同名，所以 `build.ps1` 会先把 `a7c_uart_boot.ino`、`a7c_serialboot.pio.h`（以及 onboard 的 `onboard_blob.h`）暂存到 `build_sketch\a7c_uart_boot\` 再编译；源码仍只在 `firmware\` 里维护，暂存目录可随时删。
+- 默认板型 `waveshare_rp2040_zero`，换板子改 `Makefile` 里的 `FQBN`（`build.ps1` 里同名变量）。
 - 波形参数由主机每次运行时用 `CMD_TIMING` 下发，固件里的编译期默认值不参与实际注入。
 
 ## 1.4 固件自检
@@ -57,4 +62,29 @@ python tools\host_control.py [-p COM4] <命令>
 | `monitor [--duration]`         | 录制相机侧 UART 输出                               |
 
 > `host_control.py push --cold` 是旧版盲发流程，在 A7C 上不可靠（表现为失败灯码）。注入请统一用 `a3push.py --cold`，见 [3. 载荷注入](../tools/README.md#3-载荷注入)。
+
+## 1.5 onboard 构建（无主机自动注入）
+
+`-DONBOARD` 构建把 `a3push.py --cold` 的等待与发送都搬进固件：上电后自己武装 carrier，等相机上电把数据线拉高，然后一次性把 `out/payload_w.a3` 的 8 条记录发完，不需要 PC。
+
+```powershell
+cd rp2040\firmware
+.\build.ps1 -Onboard             # 按需重新生成 onboard_blob.h 后编译到 build_onboard\
+.\build.ps1 -Onboard -Port COM4  # 编译并烧写
+```
+
+触发时序（与 `--cold` 完全一致）：
+
+| 阶段 | 行为 |
+|---|---|
+| 上电后 | 开漏 carrier 常开，数据线必须先连续读低 300 ms 才武装（防误注入已开机的相机） |
+| 触发 | 每轮循环采样 GP28，读到高 = 相机上电 |
+| 等待 | 保持 carrier 硬等 500 ms（主机 `TRANSMIT_START`） |
+| 发送 | 8 条记录，19756 B，约 4.6 s；每条结束等 PIO 完成再隔 14.4 ms（主机 `RECORD_GAP`） |
+| 收尾 | 100 ms 后停 carrier、引脚交还 INPUT；一次性，要重试请复位桥接板 |
+
+- 波形参数写死为硬件已验证值（`q=20833 ns`、`slow=12`、`fast=129`），不依赖 `CMD_TIMING`。
+- `PING` 返回 `uart_boot 2 onboard`；`SENSE` / `PULL` 仍可用，`PULL 1` 可把线拉高当作台架触发（不接相机）。
+- 一旦收到 `CARRIER`/`BLOB`/`BAUD`/`TIMING`/`PROBE`/`SNIFF`，固件退出自动模式，交给主机接管。
+- 换载荷后重跑 `.\build.ps1 -Onboard` 即可（检测到 `out/payload_w.a3` 比 `onboard_blob.h` 新会自动重新生成），也可手动 `python tools\gen_onboard_blob.py`（`--check` 只校验不写）。
 
