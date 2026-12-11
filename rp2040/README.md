@@ -8,8 +8,10 @@
 
 | 版本 | 产物 | 触发方式 |
 | --- | --- | --- |
-| **host** | `firmware/a7c_uart_boot_host.uf2`（仓库已预编译） | 由主机控制：`a3push.py --cold` 发令、波形参数运行时下发 |
-| **onboard** | `firmware/build_onboard/a7c_uart_boot_onboard.uf2`（需要自己编） | 无主机：上电后等相机上电把线拉高，一次性注入内嵌的 `payload_w.a3` |
+| **host** | `prebuilt/a7c_uart_boot_host.uf2`（可公开预编译） | 由主机控制：`a3push.py --cold` 发令、波形参数运行时下发 |
+| **onboard** | `prebuilt/a7c_uart_boot_onboard.uf2`（可公开预编译） | 无主机：上电后等相机上电把线拉高，一次性注入内嵌的 `payload_w.a3` |
+
+自己构建时产物落在 `firmware/build/a7c_uart_boot_host.uf2` 与 `firmware/build_onboard/a7c_uart_boot_onboard.uf2`。
 
 `PING` 能区分两者：host 返回 `uart_boot 1`，onboard 返回 `uart_boot 2 onboard`。
 
@@ -21,7 +23,7 @@
 | --- | --- | --- |
 | A7（D−） | RP2040 GP28 | 相机 USB 的 D−，即固件的 `MULTI_TX`；冷启动时同一脚兼作上电采样 |
 | A1 或 A12（GND） | RP2040 GND | 共地，必接；两脚接一个即可 |
-| A4 或 A9（VBUS） | RP2040 5V | USB VBUS；两脚接一个即可 |
+| A4 或 A9（VBUS） | RP2040 5V | USB VBUS；两脚接一个即可。RP2040 的 5V 脚是板载 USB 的 5V 直通，不是独立电源输入——RP2040 本身要另插 USB 线供电 |
 | A5、B5（CC1/CC2） | 各经一只 5.1 kΩ 电阻到 GND | CC1、CC2 各用一只电阻分别下拉，不能共用一只；下拉后相机才会把该口识别为已插入的受电设备并给出 VBUS |
 
 - 其余引脚（D+ 等）不接；本方案只取 D− 做单向发送与电平采样，不做 USB 枚举。
@@ -42,9 +44,18 @@
 
 ## 3. 构建与烧录
 
-### 3.1 现成固件（host）
+### 3.1 现成固件
 
-目录里已带编好的 `a7c_uart_boot_host.uf2`（开漏定版，158208 B，SHA256 `9c53e736bae6f48db0ee6d48f8731f509f10cc9ad5812d67a5cc11d873be863e`）。按住 BOOTSEL 上电、把 uf2 拖进 `RPI-RP2` 盘即可，3.2 的构建步骤可以跳过。
+`prebuilt/` 下是两份可公开发布的定版（开漏，与 `build.ps1` 默认构建一致）：
+
+| 文件 | 大小 | SHA256 |
+| --- | --- | --- |
+| `prebuilt/a7c_uart_boot_host.uf2` | 158208 B | `9c53e736bae6f48db0ee6d48f8731f509f10cc9ad5812d67a5cc11d873be863e` |
+| `prebuilt/a7c_uart_boot_onboard.uf2` | 200192 B | `316da406b1317d131f30856bee265ba8ee33f49c60a20f47150623da3f05cc61` |
+
+按住 BOOTSEL 上电、把对应 uf2 拖进 `RPI-RP2` 盘即可，3.2 / 3.3 的构建步骤可以跳过。`firmware/a7c_uart_boot_host.uf2` 是 host 固件的同内容副本（SHA256 一致）。
+
+> onboard 固件内嵌的是生成时刻的 `out/payload_w.a3`；换了载荷要重新构建，`prebuilt/` 里那份仍是旧载荷。
 
 ### 3.2 从源码构建 host 版
 
