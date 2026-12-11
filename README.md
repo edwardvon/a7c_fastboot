@@ -22,7 +22,7 @@
 固件内置 `out\payload_w.a3` 的记录流，上电后自己等相机上电、一次性发完，全程不接 PC。
 
 1. 接线：按 [rp2040 §1](rp2040/README.md#1-硬件与接线) 接线、RP2040 USB插电脑取电。
-2. 烧固件（仅首次）：按住 BOOTSEL 上电，把 `rp2040\prebuilt\a7c_uart_boot_onboard.uf2` 拖进出现的 `RPI-RP2` 盘。想自己编见 [rp2040 §3.3](rp2040/README.md#33-构建-onboard-版)（`.\build.ps1 -Onboard -Port COM4`）。
+2. 烧固件（仅首次）：按住 BOOTSEL 上电，把 `rp2040\prebuilt\a7c_uart_boot_onboard.uf2` 拖进出现的 `RPI-RP2` 盘。
 3. 给 RP2040 上电（相机仍断电），板载灯按下面的正常顺序变化：
    | 顺序 | 灯          | 含义                         |                 |
    | -- | ---------- | -------------------------- | :-------------- |
