@@ -22,6 +22,7 @@
 | `firmware/a7c_uart_boot.ino`             | Arduino 固件：3 字节命令帧、carrier 波形、BLOB 发送、`CMD_TIMING` 运行时调波形            |
 | `firmware/a7c_uart_boot.ino.uf2`         | **预编译定版固件**（开漏 `-DOPEN_DRAIN`）：可直接拖进 `RPI-RP2` 烧写，不必装工具链       |
 | `firmware/a7c_serialboot.pio` / `.pio.h` | PIO 程序与生成的 C 头文件（拼帧时序）                                               |
+| `firmware/ws2812.pio` / `.pio.h`         | 板载 RGB 灯（RP2040-Zero 的 WS2812 在 GP16）的 PIO 波形，仅 onboard 构建使用       |
 | `firmware/onboard_blob.h`                | `tools/gen_onboard_blob.py` 生成的记录流，只有 `-DONBOARD` 构建会包含                |
 | `firmware/build.ps1`                     | Windows 构建/烧写脚本（无需 `make`）：暂存 sketch 后调 `arduino-cli`                  |
 | `firmware/Makefile`                      | 同一套流程的 `make` 版本（默认 FQBN `rp2040:rp2040:waveshare_rp2040_zero`）      |
@@ -82,6 +83,20 @@ cd rp2040\firmware
 | 等待 | 保持 carrier 硬等 500 ms（主机 `TRANSMIT_START`） |
 | 发送 | 8 条记录，19756 B，约 4.6 s；每条结束等 PIO 完成再隔 14.4 ms（主机 `RECORD_GAP`） |
 | 收尾 | 100 ms 后停 carrier、引脚交还 INPUT；一次性，要重试请复位桥接板 |
+
+板载 WS2812（GP16）的状态提示：
+
+| 灯色 | 含义 |
+|---|---|
+| 蓝色慢闪（1 Hz） | 未武装：数据线还没连续读低 300 ms |
+| 绿色快闪（4 Hz） | 已武装，等相机上电把线拉高 |
+| 绿色常亮 | 已触发：0.5 s 等待 + 发送 8 条记录 |
+| 绿色闪 3 下后熄灭 | 注入完成 |
+| 紫色常亮 | 主机命令接管，自动模式已退出 |
+| 红色常亮 | 内部错误（记录超长） |
+
+- 灯是标准的 WS2812 800 kHz 时序，用 `ws2812.pio` 在 pio1 上跑，不占用 carrier 的 pio0；换板子时改 `LED_PIN`（默认 16）。
+- 亮度按 24/255 压过，避免贴近桌面时刺眼。
 
 - 波形参数写死为硬件已验证值（`q=20833 ns`、`slow=12`、`fast=129`），不依赖 `CMD_TIMING`。
 - `PING` 返回 `uart_boot 2 onboard`；`SENSE` / `PULL` 仍可用，`PULL 1` 可把线拉高当作台架触发（不接相机）。

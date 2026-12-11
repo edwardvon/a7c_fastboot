@@ -34,7 +34,7 @@ if ($Onboard) {
 }
 
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
-Copy-Item "$Name.ino", 'a7c_serialboot.pio.h' -Destination $Stage -Force
+Copy-Item "$Name.ino", 'a7c_serialboot.pio.h', 'ws2812.pio.h' -Destination $Stage -Force
 if ($Onboard) {
   Copy-Item 'onboard_blob.h' -Destination $Stage -Force
 } else {

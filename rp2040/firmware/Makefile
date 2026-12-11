@@ -11,7 +11,7 @@ DEFINES ?=
 CORE_URL := https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
 
 ARDUINO_CLI  := arduino-cli
-ARDUINO_DATA := $(shell $(ARDUINO_CLI) config get directories.data)
+ARDUINO_DATA := $(strip $(shell $(ARDUINO_CLI) config get directories.data))
 PIOASM       := $(firstword $(wildcard \
                   $(ARDUINO_DATA)/packages/rp2040/tools/pqt-pioasm/*/pioasm.exe \
                   $(ARDUINO_DATA)/packages/rp2040/tools/pqt-pioasm/*/pioasm))
@@ -27,9 +27,12 @@ setup:
 a7c_serialboot.pio.h: a7c_serialboot.pio
 	$(PIOASM) -o c-sdk $< $@
 
-stage: a7c_serialboot.pio.h
+ws2812.pio.h: ws2812.pio
+	$(PIOASM) -o c-sdk $< $@
+
+stage: a7c_serialboot.pio.h ws2812.pio.h
 	mkdir -p $(STAGE_DIR)
-	cp -f $(SKETCH_NAME).ino a7c_serialboot.pio.h $(STAGE_DIR)
+	cp -f $(SKETCH_NAME).ino a7c_serialboot.pio.h ws2812.pio.h $(STAGE_DIR)
 
 build: stage
 	$(ARDUINO_CLI) compile --fqbn $(FQBN) --build-path $(BUILD_DIR) \
@@ -55,4 +58,4 @@ flash-onboard: onboard
 	$(ARDUINO_CLI) upload --fqbn $(FQBN) --port $(PORT) --input-dir $(ONBOARD_BUILD_DIR) $(STAGE_DIR)
 
 clean:
-	rm -rf $(BUILD_DIR) $(ONBOARD_BUILD_DIR) build_sketch a7c_serialboot.pio.h onboard_blob.h
+	rm -rf $(BUILD_DIR) $(ONBOARD_BUILD_DIR) build_sketch a7c_serialboot.pio.h ws2812.pio.h onboard_blob.h
