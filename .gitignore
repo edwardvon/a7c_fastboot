@@ -1,2 +1,15 @@
 __pycache__/
 *.pyc
+
+# 相机分区备份（本地设备数据/固件），禁止入库
+out/nflasha*.bin
+out/*_before.bin
+out/*_after.bin
+
+# RP2040 固件构建产物
+rp2040/firmware/build/
+rp2040/firmware/build_onboard/
+rp2040/firmware/build_sketch/
+
+# 内部笔记（仅 dev 保留，不进入发布分支）
+notes/
